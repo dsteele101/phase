@@ -1116,25 +1116,99 @@ fn is_evasive(face: &CardFace, reading: RoleReading) -> bool {
                 .any(|s| static_affects_self(s) && static_makes_evasive(s))
                 || collect_face_effects(face)
                     .into_iter()
-                    .any(|e| effect_makes_evasive(e, EvasionRecipient::Source))))
+                    .any(|e| effect_can_make_source_evasive(face, e))))
 }
 
-/// Who an effect makes evasive (CR 509.1b).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EvasionRecipient {
-    /// The effect's own source ("this creature gains flying").
-    Source,
-    /// A creature other than the source ("target creature gains flying").
-    Other,
+/// Whether `filter` can name `face` itself. CR 115.1c: targets are chosen as
+/// the ability is activated, so the source is a legal choice whenever the
+/// printed filter admits it — Higure is a Ninja, and "{2}: Target Ninja
+/// creature can't be blocked this turn" can target Higure.
+fn filter_can_name_source(filter: &TargetFilter, face: &CardFace) -> bool {
+    match filter {
+        TargetFilter::Any | TargetFilter::SelfRef => true,
+        TargetFilter::Typed(typed) => {
+            // The source is controlled by the card's controller ("you"); any
+            // scope that fixes the recipient to another player excludes it.
+            matches!(typed.controller, None | Some(ControllerRef::You))
+                && typed_filter_matches_face(typed, face)
+        }
+        TargetFilter::Or { filters } => filters.iter().any(|f| filter_can_name_source(f, face)),
+        // CR 109.3: every constraint of an `And` must hold for the match.
+        TargetFilter::And { filters } => filters.iter().all(|f| filter_can_name_source(f, face)),
+        // An anaphor or a named object is not statically known to be the
+        // source; fail closed rather than award evasion the source may lack.
+        _ => false,
+    }
 }
 
-/// Whether `effect` makes `recipient` evasive. CR 608.2c: where a
-/// `GenericEffect`'s granted static lands is decided by
-/// `generic_effect_application_filter`, the engine's authority for it — not
-/// the outer target slot alone, which is empty on "this creature gains
-/// flying" (Kami of Tattered Shoji). A grant with no recipient identifies no
-/// attacker at all.
-fn effect_makes_evasive(effect: &Effect, recipient: EvasionRecipient) -> bool {
+/// Whether a typed filter's type-line conjunction can match `face`, whose
+/// controller is the ability's controller (CR 205.2a). `properties` narrow a
+/// candidate further but cannot statically exclude the source.
+fn typed_filter_matches_face(typed: &TypedFilter, face: &CardFace) -> bool {
+    typed
+        .type_filters
+        .iter()
+        .all(|filter| type_filter_matches_face(filter, face))
+}
+
+/// Whether one card-type constraint matches `face`.
+fn type_filter_matches_face(filter: &TypeFilter, face: &CardFace) -> bool {
+    let has_core = |core: CoreType| face.card_type.core_types.contains(&core);
+    match filter {
+        TypeFilter::Creature => has_core(CoreType::Creature),
+        TypeFilter::Artifact => has_core(CoreType::Artifact),
+        TypeFilter::Enchantment => has_core(CoreType::Enchantment),
+        TypeFilter::Land => has_core(CoreType::Land),
+        TypeFilter::Instant => has_core(CoreType::Instant),
+        TypeFilter::Sorcery => has_core(CoreType::Sorcery),
+        TypeFilter::Planeswalker => has_core(CoreType::Planeswalker),
+        TypeFilter::Battle => has_core(CoreType::Battle),
+        TypeFilter::Kindred => has_core(CoreType::Kindred),
+        // CR 110.1: a permanent type denotes a permanent on the battlefield.
+        TypeFilter::Permanent => face.card_type.core_types.iter().any(|core| {
+            matches!(
+                core,
+                CoreType::Artifact
+                    | CoreType::Creature
+                    | CoreType::Enchantment
+                    | CoreType::Land
+                    | CoreType::Planeswalker
+                    | CoreType::Battle
+            )
+        }),
+        TypeFilter::Card | TypeFilter::Any => true,
+        TypeFilter::Subtype(subtype) => face
+            .card_type
+            .subtypes
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(subtype)),
+        TypeFilter::Non(inner) => !type_filter_matches_face(inner, face),
+        TypeFilter::AnyOf(filters) => filters.iter().any(|f| type_filter_matches_face(f, face)),
+    }
+}
+
+/// The filter a granted static lands on. CR 608.2c: where a `GenericEffect`'s
+/// static applies is decided by `generic_effect_application_filter`, the
+/// engine's authority for it — not the outer target slot alone, which is empty
+/// on "this creature gains flying" (Kami of Tattered Shoji). An inherited
+/// `ParentTarget` refers to the effect's own declared target.
+fn effect_recipient_filter<'a>(
+    static_def: &'a StaticDefinition,
+    target: Option<&'a TargetFilter>,
+) -> Option<&'a TargetFilter> {
+    let recipient = generic_effect_application_filter(target, static_def.affected.as_ref())?;
+    Some(match recipient {
+        TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. } => {
+            target.unwrap_or(recipient)
+        }
+        other => other,
+    })
+}
+
+/// Whether `effect` can make the face itself evasive (CR 509.1b). The two
+/// questions — can the grant land on the source, and can it land on another
+/// creature — are independent: a filter that admits both answers yes to both.
+fn effect_can_make_source_evasive(face: &CardFace, effect: &Effect) -> bool {
     let Effect::GenericEffect {
         static_abilities,
         target,
@@ -1143,14 +1217,28 @@ fn effect_makes_evasive(effect: &Effect, recipient: EvasionRecipient) -> bool {
     else {
         return false;
     };
-    static_abilities.iter().any(|s| {
-        let lands_on = match generic_effect_application_filter(target.as_ref(), s.affected.as_ref())
-        {
-            None => return false,
-            Some(TargetFilter::SelfRef) => EvasionRecipient::Source,
-            Some(_) => EvasionRecipient::Other,
-        };
-        lands_on == recipient && static_makes_evasive(s)
+    static_abilities.iter().any(|static_def| {
+        static_makes_evasive(static_def)
+            && effect_recipient_filter(static_def, target.as_ref())
+                .is_some_and(|recipient| filter_can_name_source(recipient, face))
+    })
+}
+
+/// Whether `effect` can make a creature other than its source evasive — the
+/// enabler shape a Ninjutsu activation needs (CR 702.49a).
+fn effect_can_make_other_evasive(effect: &Effect) -> bool {
+    let Effect::GenericEffect {
+        static_abilities,
+        target,
+        ..
+    } = effect
+    else {
+        return false;
+    };
+    static_abilities.iter().any(|static_def| {
+        static_makes_evasive(static_def)
+            && effect_recipient_filter(static_def, target.as_ref())
+                .is_some_and(|recipient| !matches!(recipient, TargetFilter::SelfRef))
     })
 }
 
@@ -1164,7 +1252,7 @@ fn grants_evasion(face: &CardFace, reading: RoleReading) -> bool {
     reading == RoleReading::Full
         && (collect_face_effects(face)
             .into_iter()
-            .any(|e| effect_makes_evasive(e, EvasionRecipient::Other))
+            .any(effect_can_make_other_evasive)
             || face.static_abilities.iter().any(static_grants_evasion))
 }
 
@@ -1439,6 +1527,25 @@ fn may_be_opposing_creature(filter: &TargetFilter) -> bool {
     }
 }
 
+/// What a `ParentTarget` / `ParentTargetSlot` anaphor binds to at one node of
+/// an ability chain: the nearest enclosing declared target (or an Aura's
+/// host), plus every target slot declared from the chain root to this node.
+#[derive(Debug, Clone, Default)]
+struct ParentBindings<'a> {
+    target: Option<&'a TargetFilter>,
+    slots: Vec<&'a TargetFilter>,
+}
+
+/// The creature an Aura can enchant, from its `Enchant` keyword. "That
+/// creature" in an Aura's trigger refers to this host, not to a target the
+/// trigger declares (Lingering Death).
+fn aura_host(face: &CardFace) -> Option<&TargetFilter> {
+    face.keywords.iter().find_map(|keyword| match keyword {
+        Keyword::Enchant(filter) => Some(filter),
+        _ => None,
+    })
+}
+
 /// Whether a `Sacrifice` effect can take an opposing creature, read with the
 /// ability that carries it (CR 701.21a).
 ///
@@ -1465,12 +1572,18 @@ fn may_be_opposing_creature(filter: &TargetFilter) -> bool {
 fn sacrifice_reaches_opposing_creature(
     target: &TargetFilter,
     player_scope: Option<&PlayerFilter>,
-    parent_target: Option<&TargetFilter>,
+    bindings: &ParentBindings<'_>,
 ) -> bool {
     match target {
-        TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. } => {
-            parent_target.is_some_and(filter_can_name_creature)
-        }
+        // CR 608.2c: "that creature" binds to the target declared by the
+        // enclosing clause, or to the host an Aura is attached to.
+        TargetFilter::ParentTarget => bindings.target.is_some_and(may_be_opposing_creature),
+        // CR 608.2c: each declared target has its own slot; the anaphor reads
+        // that slot, never whichever target happened to be nearest.
+        TargetFilter::ParentTargetSlot { index } => bindings
+            .slots
+            .get(*index)
+            .is_some_and(|slot| may_be_opposing_creature(slot)),
         TargetFilter::Typed(typed) => {
             let admits_creature = typed_filter_admits_creature(typed);
             match &typed.controller {
@@ -1480,11 +1593,11 @@ fn sacrifice_reaches_opposing_creature(
         }
         TargetFilter::Or { filters } => filters
             .iter()
-            .any(|f| sacrifice_reaches_opposing_creature(f, player_scope, parent_target)),
+            .any(|f| sacrifice_reaches_opposing_creature(f, player_scope, bindings)),
         // CR 109.3: every constraint of an `And` must hold for the match.
         TargetFilter::And { filters } => filters
             .iter()
-            .all(|f| sacrifice_reaches_opposing_creature(f, player_scope, parent_target)),
+            .all(|f| sacrifice_reaches_opposing_creature(f, player_scope, bindings)),
         // `SelfRef` and every player/off-battlefield reference names no
         // opposing creature.
         _ => false,
@@ -1523,10 +1636,11 @@ fn player_scope_instructs_others(scope: Option<&PlayerFilter>) -> bool {
     scope.is_some_and(|scope| !matches!(scope, PlayerFilter::Controller))
 }
 
-/// Whether `filter` can name a creature at all, ignoring who controls it. Used
-/// for a bound parent target (Reweave's "Target permanent's controller
-/// sacrifices it"): the parent object's controller is the sacrificer, so only
-/// the parent's card type decides whether a creature can leave play.
+/// Whether `filter` can name a creature at all, ignoring who controls it — the
+/// type axis alone. Production readers combine it with the controller axis
+/// through [`may_be_opposing_creature`]; this stays as the isolated building
+/// block for the conjunction tests.
+#[cfg(test)]
 fn filter_can_name_creature(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Any => true,
@@ -1551,43 +1665,59 @@ fn filter_can_name_creature(filter: &TargetFilter) -> bool {
 /// root's scope and target to every clause loses both, so walk the tree
 /// instead: a node with its own `player_scope` starts a new population, and a
 /// node without one resolves inside the enclosing population.
-fn ability_has_removal_sacrifice(ability: &AbilityDefinition) -> bool {
-    let chain_root_target = extract_target_filter_from_effect(&ability.effect);
-    node_has_removal_sacrifice(ability, None, chain_root_target)
+fn ability_has_removal_sacrifice(ability: &AbilityDefinition, host: Option<&TargetFilter>) -> bool {
+    node_has_removal_sacrifice(
+        ability,
+        None,
+        &ParentBindings {
+            target: host,
+            slots: Vec::new(),
+        },
+    )
 }
 
 fn node_has_removal_sacrifice(
     ability: &AbilityDefinition,
     inherited_scope: Option<&PlayerFilter>,
-    parent_target: Option<&TargetFilter>,
+    bindings: &ParentBindings<'_>,
 ) -> bool {
     let scope = ability.player_scope.as_ref().or(inherited_scope);
+    // CR 608.2c: every clause that declares a target opens the next slot.
+    let declared = extract_target_filter_from_effect(&ability.effect);
+    let mut slots = bindings.slots.clone();
+    if let Some(target) = declared {
+        slots.push(target);
+    }
+    let bindings = ParentBindings {
+        target: declared.or(bindings.target),
+        slots,
+    };
     if matches!(
         ability.effect.as_ref(),
         Effect::Sacrifice { target, .. }
-            if sacrifice_reaches_opposing_creature(target, scope, parent_target)
+            if sacrifice_reaches_opposing_creature(target, scope, &bindings)
     ) {
         return true;
     }
     // CR 608.2c: a node that declares its own target is the parent binding for
     // its "its controller sacrifices it" child.
-    let child_parent = extract_target_filter_from_effect(&ability.effect).or(parent_target);
     ability
         .sub_ability
         .as_deref()
         .into_iter()
         .chain(ability.else_ability.as_deref())
         .chain(ability.mode_abilities.iter())
-        .any(|child| node_has_removal_sacrifice(child, scope, child_parent))
+        .any(|child| node_has_removal_sacrifice(child, scope, &bindings))
 }
 
 /// Whether any ability or trigger on the face instructs an opposing creature's
 /// controller to sacrifice it.
 fn sacrifice_is_removal(face: &CardFace) -> bool {
+    let host = aura_host(face);
     face.abilities
         .iter()
         .chain(face.triggers.iter().filter_map(|t| t.execute.as_deref()))
-        .any(ability_has_removal_sacrifice)
+        .any(|ability| ability_has_removal_sacrifice(ability, host))
 }
 
 /// Whether a continuous modification lowers the recipient's toughness.
@@ -1886,7 +2016,7 @@ fn off_color_penalty(card: &ProfileCard<'_>, pool: &[ProfileCard<'_>]) -> f64 {
 mod tests {
     use super::*;
     use engine::types::ability::{
-        AbilityDefinition, Effect, ManaContribution, ManaProduction, StaticDefinition,
+        AbilityDefinition, Effect, ManaContribution, ManaProduction, QuantityExpr, StaticDefinition,
     };
     use engine::types::card_type::CardType;
     use engine::types::mana::ManaColor;
@@ -3360,7 +3490,10 @@ mod tests {
             classes.contains(&CardClass::NinjutsuEnabler),
             "a triggered evasion grant is a Ninjutsu enabler"
         );
-        assert!(!classes.contains(&CardClass::EvasiveThreat));
+        // The grant names any creature, and the Guardian is a creature: it can
+        // target itself (CR 115.1c), so its own conditional evasion counts too.
+        // Source eligibility and other-recipient eligibility are independent.
+        assert!(classes.contains(&CardClass::EvasiveThreat));
         assert!(roles(&guardian).contains(&DeckRole::Evasion));
         let scored = score15(
             p,
@@ -3370,7 +3503,10 @@ mod tests {
             0.0,
         )
         .unwrap();
-        assert_eq!(scored.class_bonus, 0.55, "Spirit");
+        assert_eq!(
+            scored.class_bonus, 0.55,
+            "CHK pays Spirit and EvasiveThreat equally; its enabler class is unpaid"
+        );
         assert_eq!(
             scored.deck_need, 2.0,
             "the Evasion role is empty in the pool"
@@ -4696,7 +4832,7 @@ mod tests {
         assert!(sacrifice_reaches_opposing_creature(
             &artifact_creature,
             Some(&PlayerFilter::All),
-            None
+            &ParentBindings::default()
         ));
         // An artifact is not necessarily a creature.
         assert!(!filter_can_name_creature(&typed(vec![
@@ -4716,7 +4852,153 @@ mod tests {
         assert!(!sacrifice_reaches_opposing_creature(
             &typed(vec![TypeFilter::Creature]),
             None,
-            None
+            &ParentBindings::default()
         ));
+    }
+
+    /// Lingering Death (SCG): "At the beginning of the end step of enchanted
+    /// creature's controller, that player sacrifices that creature." The
+    /// trigger exports `Sacrifice { target: ParentTarget }`, but the anaphor
+    /// binds to the Aura's host, not to a target the trigger declares; the
+    /// Aura can enchant an opposing creature, so it is removal (CR 701.21a).
+    #[test]
+    fn lingering_death_aura_host_sacrifice_is_removal() {
+        let lingering = oracle_face(serde_json::json!({
+            "name": "Lingering Death",
+            "manaCost": "{1}{B}",
+            "manaValue": 2.0,
+            "colors": ["B"],
+            "type": "Enchantment — Aura",
+            "types": ["Enchantment"],
+            "subtypes": ["Aura"],
+            "keywords": ["Enchant"],
+            "text": "Enchant creature\nAt the beginning of the end step of enchanted creature's controller, that player sacrifices that creature.",
+        }));
+        // Positive guards: the trigger's sacrifice anaphors to its enclosing
+        // binding, and the face carries the Enchant host that supplies it.
+        assert!(collect_face_effects(&lingering)
+            .iter()
+            .any(|effect| matches!(
+                effect,
+                Effect::Sacrifice {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            )));
+        let host = aura_host(&lingering).expect("positive guard: the Aura's Enchant host");
+        assert!(
+            may_be_opposing_creature(host),
+            "the Aura can enchant an opponent's creature"
+        );
+        assert!(sacrifice_is_removal(&lingering));
+        assert!(classify_with(&lingering, RoleReading::Full).contains(&CardClass::Removal));
+        assert!(roles_with(&lingering, RoleReading::Full).contains(&DeckRole::Removal));
+        // Classic keeps the shared classifier, which has no sacrifice arm.
+        assert!(!classify_with(&lingering, RoleReading::Classic).contains(&CardClass::Removal));
+    }
+
+    /// Building block: two declared target slots — a creature (slot 0) and a
+    /// land (slot 1) — and a sacrifice anaphoring to one of them. The anaphor
+    /// must read its own slot: slot 1 reaches no creature, slot 0 does.
+    #[test]
+    fn sacrifice_parent_target_slot_binds_the_declared_slot() {
+        fn two_slot_chain(sacrifice: TargetFilter) -> AbilityDefinition {
+            let mut land = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Destroy {
+                    target: TargetFilter::Typed(TypedFilter::land()),
+                    cant_regenerate: false,
+                },
+            );
+            land.sub_ability = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Sacrifice {
+                    target: sacrifice,
+                    count: QuantityExpr::Fixed { value: 1 },
+                    min_count: 0,
+                },
+            )));
+            let mut root = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Destroy {
+                    target: TargetFilter::Typed(TypedFilter::creature()),
+                    cant_regenerate: false,
+                },
+            );
+            root.sub_ability = Some(Box::new(land));
+            root
+        }
+        assert!(
+            ability_has_removal_sacrifice(
+                &two_slot_chain(TargetFilter::ParentTargetSlot { index: 0 }),
+                None
+            ),
+            "slot 0 is the creature target"
+        );
+        assert!(
+            !ability_has_removal_sacrifice(
+                &two_slot_chain(TargetFilter::ParentTargetSlot { index: 1 }),
+                None
+            ),
+            "slot 1 is the land target, not the nearest creature"
+        );
+    }
+
+    /// Higure, the Still Wind: "{2}: Target Ninja creature can't be blocked
+    /// this turn." Higure is a Ninja, so the filter can name the source
+    /// (CR 115.1c: the target is chosen as the ability is activated) and the
+    /// activated evasion is part of its own combat capability. The control
+    /// restricts the same grant to an opponent's creatures.
+    #[test]
+    fn higure_self_evasion_counts_in_finisher_scoring() {
+        let p = DraftProfile::kamigawa_block();
+        let blue = vec!["U".to_string()];
+        let higure = oracle_face(serde_json::json!({
+            "name": "Higure, the Still Wind",
+            "manaCost": "{3}{U}{U}",
+            "manaValue": 5.0,
+            "colors": ["U"],
+            "type": "Legendary Creature — Human Ninja",
+            "types": ["Creature"],
+            "subtypes": ["Human", "Ninja"],
+            "power": "3",
+            "toughness": "4",
+            "keywords": ["Ninjutsu"],
+            "text": "Ninjutsu {2}{U}{U} ({2}{U}{U}, Return an unblocked attacker you control to hand: Put this card onto the battlefield from your hand tapped and attacking.)\nWhenever Higure deals combat damage to a player, you may search your library for a Ninja card, reveal it, put it into your hand, then shuffle.\n{2}: Target Ninja creature can't be blocked this turn.",
+        }));
+        // Positive guards: the grant is a blocker restriction (CR 509.1b) whose
+        // typed target admits a Ninja — the source included.
+        assert!(higure.card_type.subtypes.iter().any(|s| s == "Ninja"));
+        assert!(
+            collect_face_effects(&higure)
+                .iter()
+                .any(|effect| effect_can_make_source_evasive(&higure, effect)),
+            "positive guard: the activated grant can land on Higure"
+        );
+        assert!(is_evasive(&higure, RoleReading::Full));
+        assert!(classify(&higure).contains(&CardClass::EvasiveThreat));
+        let scored = first_pick(p, &card("Higure, the Still Wind", "BOK", &blue, &higure));
+        assert_eq!(
+            scored.threat_need, 1.25,
+            "an empty pool pays the full finisher bonus for Higure's own evasion"
+        );
+
+        // Source-excluding control: a grant that can only name an opponent's
+        // creature never makes its source evasive.
+        let control = oracle_face(serde_json::json!({
+            "name": "Test Opponent-Only Grant",
+            "manaCost": "{1}{U}",
+            "manaValue": 2.0,
+            "colors": ["U"],
+            "type": "Creature — Human Wizard",
+            "types": ["Creature"],
+            "subtypes": ["Human", "Wizard"],
+            "power": "3",
+            "toughness": "3",
+            "text": "{2}: Target creature an opponent controls gains flying until end of turn.",
+        }));
+        assert!(grants_evasion(&control, RoleReading::Full));
+        assert!(!is_evasive(&control, RoleReading::Full));
+        assert!(!classify(&control).contains(&CardClass::EvasiveThreat));
     }
 }

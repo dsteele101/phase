@@ -26,8 +26,8 @@
 
 use engine::game::DeckEntry;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, ControllerRef, CostCategory, Effect, StaticDefinition,
-    TargetFilter, TypeFilter,
+    extract_target_filter_from_effect, AbilityDefinition, AbilityKind, ControllerRef, CostCategory,
+    Effect, StaticDefinition, TargetFilter, TypeFilter,
 };
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
@@ -253,26 +253,67 @@ pub(crate) fn chain_has_mana_effect(ability: &AbilityDefinition) -> bool {
 /// Dominion, which takes a card away from the opponent rather than fixing the
 /// controller's mana).
 pub(crate) fn chain_searches_for_land(ability: &AbilityDefinition) -> bool {
-    collect_chain_effects(ability).iter().any(|e| {
-        matches!(
-            e,
-            Effect::SearchLibrary {
-                filter,
-                target_player,
-                ..
-            } if searches_own_library(target_player) && target_filter_references_land(filter)
-        )
-    })
+    node_searches_for_land(ability, None)
+}
+
+/// Walk the chain, carrying each clause's declared target so a search bound to
+/// "its controller" (Cleansing Wildfire) resolves against the object that
+/// clause targets.
+fn node_searches_for_land(
+    ability: &AbilityDefinition,
+    parent_target: Option<&TargetFilter>,
+) -> bool {
+    let declared = extract_target_filter_from_effect(&ability.effect);
+    if matches!(
+        ability.effect.as_ref(),
+        Effect::SearchLibrary {
+            filter,
+            target_player,
+            ..
+        } if searches_own_library(target_player, parent_target)
+            && target_filter_references_land(filter)
+    ) {
+        return true;
+    }
+    ability
+        .sub_ability
+        .as_deref()
+        .is_some_and(|child| node_searches_for_land(child, declared.or(parent_target)))
 }
 
 /// CR 701.23a: a search serves the controller's mana only when it searches the
 /// controller's own library. An explicit `target_player` names another player's
-/// library; `None` is the controller's own.
-fn searches_own_library(target_player: &Option<TargetFilter>) -> bool {
-    matches!(
-        target_player,
-        None | Some(TargetFilter::Controller | TargetFilter::SourceController)
-    )
+/// library; `None` is the controller's own. A search bound to the parent
+/// object's controller can be ours when that object can be one of ours —
+/// Cleansing Wildfire may target our own indestructible Darksteel Citadel
+/// (CR 702.12b), where the search adds our basic.
+fn searches_own_library(
+    target_player: &Option<TargetFilter>,
+    parent_target: Option<&TargetFilter>,
+) -> bool {
+    match target_player {
+        None | Some(TargetFilter::Controller | TargetFilter::SourceController) => true,
+        Some(TargetFilter::ParentTargetController | TargetFilter::ParentTargetOwner) => {
+            parent_target.is_some_and(filter_can_be_controlled_by_you)
+        }
+        Some(_) => false,
+    }
+}
+
+/// Whether `filter` can name an object its controller controls. `None` is the
+/// parser's unrestricted default ("target land" can be ours); an explicit
+/// opponent scope cannot.
+fn filter_can_be_controlled_by_you(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => {
+            matches!(typed.controller, None | Some(ControllerRef::You))
+        }
+        TargetFilter::Or { filters } => filters.iter().any(filter_can_be_controlled_by_you),
+        // CR 109.3: every constraint of an `And` must hold for the match.
+        TargetFilter::And { filters } => filters.iter().all(filter_can_be_controlled_by_you),
+        TargetFilter::Any => true,
+        _ => false,
+    }
 }
 
 /// Return true if the chain puts the found card to the battlefield or hand.
@@ -650,6 +691,78 @@ mod tests {
 
         let feature = detect(&[entry(face, 1)]);
         assert_eq!(feature.land_fetch_count, 0);
+    }
+
+    #[test]
+    fn cleansing_wildfire_self_targeted_fetch_counts_as_ramp() {
+        // Cleansing Wildfire (ZNR): "Destroy target land. Its controller may
+        // search their library for a basic land card, put it onto the
+        // battlefield tapped, then shuffle." The target land can be our own
+        // indestructible Darksteel Citadel (CR 702.12b: it survives the
+        // destroy), so the parent-bound search can serve our own mana
+        // (CR 701.23a) and the spell is a land-fetch.
+        let atomic: engine::database::mtgjson::AtomicCard =
+            serde_json::from_value(serde_json::json!({
+                "name": "Cleansing Wildfire",
+                "manaCost": "{1}{R}",
+                "manaValue": 2.0,
+                "colors": ["R"],
+                "colorIdentity": ["R"],
+                "layout": "normal",
+                "type": "Sorcery",
+                "types": ["Sorcery"],
+                "identifiers": {},
+                "text": "Destroy target land. Its controller may search their library for a basic land card, put it onto the battlefield tapped, then shuffle.\nDraw a card.",
+            }))
+            .expect("valid AtomicCard fixture");
+        let face = engine::database::synthesis::build_oracle_face(&atomic, None);
+        // Positive guard: the search is bound to the destroyed land's
+        // controller, not written as "your library".
+        let bound = face
+            .abilities
+            .iter()
+            .flat_map(collect_chain_effects)
+            .any(|e| {
+                matches!(
+                    e,
+                    Effect::SearchLibrary {
+                        target_player: Some(TargetFilter::ParentTargetController),
+                        ..
+                    }
+                )
+            });
+        assert!(bound, "positive guard: the search is parent-bound");
+        assert!(face.abilities.iter().any(chain_searches_for_land));
+        assert!(is_land_fetch_spell(&face));
+        assert_eq!(detect(&[entry(face, 1)]).land_fetch_count, 1);
+
+        // Opponent-only control: the same parent-bound search cannot serve
+        // our mana when the destroyed land can only be an opponent's.
+        let mut destroy = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Destroy {
+                target: TargetFilter::Typed(
+                    TypedFilter::land().controller(ControllerRef::Opponent),
+                ),
+                cant_regenerate: false,
+            },
+        );
+        destroy.sub_ability = Some(Box::new(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::SearchLibrary {
+                filter: TargetFilter::Typed(TypedFilter::land()),
+                count: QuantityExpr::Fixed { value: 1 },
+                reveal: false,
+                target_player: Some(TargetFilter::ParentTargetController),
+                selection_constraint: engine::types::ability::SearchSelectionConstraint::None,
+                split: None,
+                source_zones: vec![engine::types::zones::Zone::Library],
+            },
+        )));
+        let mut control = card_face_with_types("Opponent-Only Fetch", vec![CoreType::Sorcery]);
+        control.abilities.push(destroy);
+        assert!(!control.abilities.iter().any(chain_searches_for_land));
+        assert_eq!(detect(&[entry(control, 1)]).land_fetch_count, 0);
     }
 
     #[test]
