@@ -292,7 +292,10 @@ fn searches_own_library(
     parent_target: Option<&TargetFilter>,
 ) -> bool {
     match target_player {
-        None | Some(TargetFilter::Controller | TargetFilter::SourceController) => true,
+        None
+        | Some(TargetFilter::Controller | TargetFilter::SourceController | TargetFilter::Player) => {
+            true
+        }
         Some(TargetFilter::ParentTargetController | TargetFilter::ParentTargetOwner) => {
             parent_target.is_some_and(filter_can_be_controlled_by_you)
         }
@@ -761,6 +764,67 @@ mod tests {
         )));
         let mut control = card_face_with_types("Opponent-Only Fetch", vec![CoreType::Sorcery]);
         control.abilities.push(destroy);
+        assert!(!control.abilities.iter().any(chain_searches_for_land));
+        assert_eq!(detect(&[entry(control, 1)]).land_fetch_count, 0);
+    }
+
+    #[test]
+    fn player_targeted_land_search_is_fixing() {
+        // Fertilid's Favor (MOM): "Target player searches their library for a
+        // basic land card, puts it onto the battlefield tapped, then shuffles."
+        // The caster can choose themselves (CR 601.2c), so the search can serve
+        // their own mana and the spell is a land-fetch.
+        let atomic: engine::database::mtgjson::AtomicCard =
+            serde_json::from_value(serde_json::json!({
+                "name": "Fertilid's Favor",
+                "manaCost": "{2}{G}",
+                "manaValue": 3.0,
+                "colors": ["G"],
+                "colorIdentity": ["G"],
+                "layout": "normal",
+                "type": "Sorcery",
+                "types": ["Sorcery"],
+                "identifiers": {},
+                "text": "Target player searches their library for a basic land card, puts it onto the battlefield tapped, then shuffles.",
+            }))
+            .expect("valid AtomicCard fixture");
+        let face = engine::database::synthesis::build_oracle_face(&atomic, None);
+        // Positive guard: the search names a player (TargetFilter::Player).
+        let bound = face
+            .abilities
+            .iter()
+            .flat_map(collect_chain_effects)
+            .any(|e| {
+                matches!(
+                    e,
+                    Effect::SearchLibrary {
+                        target_player: Some(TargetFilter::Player),
+                        ..
+                    }
+                )
+            });
+        assert!(bound, "positive guard: the search targets a player");
+        assert!(face.abilities.iter().any(chain_searches_for_land));
+        assert!(is_land_fetch_spell(&face));
+        assert_eq!(detect(&[entry(face, 1)]).land_fetch_count, 1);
+
+        // Opponent-only control: a search that can only target an opponent's
+        // library does not fix our mana.
+        let mut control_ability = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::SearchLibrary {
+                filter: TargetFilter::Typed(TypedFilter::land()),
+                count: QuantityExpr::Fixed { value: 1 },
+                reveal: false,
+                target_player: Some(TargetFilter::Opponent),
+                selection_constraint: engine::types::ability::SearchSelectionConstraint::None,
+                split: None,
+                source_zones: vec![engine::types::zones::Zone::Library],
+            },
+        );
+        let mut control =
+            card_face_with_types("Opponent-Only Player Fetch", vec![CoreType::Sorcery]);
+        control.abilities.push(control_ability);
         assert!(!control.abilities.iter().any(chain_searches_for_land));
         assert_eq!(detect(&[entry(control, 1)]).land_fetch_count, 0);
     }
