@@ -465,6 +465,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         activation_record: _,
         announced_usage_key: _,
         control_change_instruction: _,
+        parent_instruction_effect: _,
     } = a;
 
     let mut acc = scan_effect(effect, mode);

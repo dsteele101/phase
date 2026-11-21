@@ -226,6 +226,7 @@ fn make_grant_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility
         activation_record: None,
         announced_usage_key: None,
         control_change_instruction: None,
+        parent_instruction_effect: None,
     }
 }
 

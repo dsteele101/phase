@@ -39899,6 +39899,22 @@ impl GameState {
         self.has_active_post_replacement_drain()
     }
 
+    /// CR 615.5: whether any post-replacement drain in the active stack owns an
+    /// event amount (the amount the replacement replaced or prevented). This is
+    /// used to preserve `last_effect_count` for a prevention rider whose damage
+    /// instruction pauses.
+    pub fn active_post_replacement_has_event_amount(&self) -> bool {
+        self.active_post_replacement_drains()
+            .is_some_and(|d| d.drains().any(|drain| drain.event_amount.is_some()))
+    }
+
+    /// CR 615.5: whether any post-replacement drain in ANY frame owns an event
+    /// amount. Used to preserve `last_effect_count` for a prevention rider whose
+    /// damage instruction pauses in a child frame.
+    pub fn any_post_replacement_has_event_amount(&self) -> bool {
+        self.resolution_stack.any_post_replacement_has_event_amount()
+    }
+
     /// Install a ready continuation carrying no source, no inherited
     /// applied set and no prevented-event context.
     ///

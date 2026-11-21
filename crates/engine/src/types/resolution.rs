@@ -4142,6 +4142,15 @@ impl ResolutionStack {
         }
     }
 
+    /// CR 615.5: whether any post-replacement drain in any frame owns an event
+    /// amount. Used to preserve `last_effect_count` for a prevention rider whose
+    /// damage instruction pauses in a child frame.
+    pub fn any_post_replacement_has_event_amount(&self) -> bool {
+        self.frames.iter().any(|frame| {
+            matches!(frame, ResolutionFrame::PostReplacement(drains) if drains.drains().any(|d| d.event_amount.is_some()))
+        })
+    }
+
     /// How much resolution work is left (see [`ResolutionPosition`]).
     pub(crate) fn position(&self) -> ResolutionPosition {
         ResolutionPosition {

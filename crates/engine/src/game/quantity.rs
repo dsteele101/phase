@@ -3870,7 +3870,7 @@ fn enclosing_trigger_event_amount_suppressed() -> bool {
 
 /// CR 614.6 + CR 615.5: the amount the replacement action now running owns, if any.
 /// `None` outside a replacement's action, and inside a reflexive ability created within one.
-fn replacement_action_amount() -> Option<i32> {
+pub(crate) fn replacement_action_amount() -> Option<i32> {
     current_replacement_action().map(|action| action.amount)
 }
 

@@ -2687,6 +2687,10 @@ pub(crate) fn fire_batch_prevention_riders(
                 .and_then(crate::types::game_state::PostReplacementDrainStack::resident_mut)
             {
                 drain.event_source = Some(source);
+                // CR 615.5: latch the prevented amount so the rider's "that many"
+                // reads it, and so completion handlers can detect this is a
+                // prevention rider whose damage instruction may pause.
+                drain.event_amount = Some(total_prevented as u32);
             }
         }
         // CR 510.2: in fire-all mode (combat Phase D) every pause the rider

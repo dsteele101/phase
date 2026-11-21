@@ -4944,6 +4944,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         mode_abilities,
         parent_target_missing_reason,
         control_change_instruction,
+        parent_instruction_effect: _,
     } = ability;
 
     let self_counter = matches!(
@@ -5207,6 +5208,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         mode_abilities,
         parent_target_missing_reason,
         control_change_instruction,
+        parent_instruction_effect: _,
     } = ability;
 
     let fixed_controller_gain_life = matches!(
@@ -5449,6 +5451,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         mode_abilities,
         parent_target_missing_reason,
         control_change_instruction,
+        parent_instruction_effect: _,
     } = ability;
 
     let fixed_opponent_effect = matches!(
@@ -5816,6 +5819,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         // stack entry; guaranteed `None` ONE HOP upstream by the
         // batch-candidate checks, like the modal ordinal.
         control_change_instruction: _,
+        parent_instruction_effect: _,
     } = a;
     let ResolvedAbility {
         effect: b_effect,
@@ -5913,6 +5917,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         // stack entry; guaranteed `None` ONE HOP upstream by the
         // batch-candidate checks, like the modal ordinal.
         control_change_instruction: _,
+        parent_instruction_effect: _,
     } = b;
 
     a_effect == b_effect

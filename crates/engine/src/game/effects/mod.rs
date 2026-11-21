@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::quantity::replacement_action_amount;
 use crate::types::ability::TurnWindow;
 pub(crate) use crate::types::ability::{
     effect_owns_resolution_zone_choice, effect_refs_parent_target,
@@ -4426,7 +4427,14 @@ fn finalize_awaiting_damage_result(
     // may have stamped `last_effect_count` for its own rider; clear it when the
     // instruction publishes its completed result so downstream `EventContextAmount`
     // reads this instruction's amount rather than the shield's prevented count.
-    state.last_effect_count = None;
+    // But preserve it if a parked continuation owns a replacement action amount
+    // (e.g., a prevention rider whose DealDamage paused and is resuming).
+    let has_parked_replacement_action = state
+        .active_ability_continuation()
+        .is_some_and(|c| c.replacement_action.is_some());
+    if replacement_action_amount().is_none() && !has_parked_replacement_action {
+        state.last_effect_count = None;
+    }
     if fight_fought_creature.is_some() {
         if amount > 0 {
             state.last_effect_amount = Some(amount);
@@ -10285,6 +10293,7 @@ fn instruction_outlives_declined_gate(
         activation_cost_reduction: _,
         activation_record: _,
         control_change_instruction: _,
+        parent_instruction_effect: _,
     } = node;
     let unbound = condition.is_none()
         && declares_chosen_group
@@ -14954,6 +14963,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         activation_record: _,  // activation-time provenance
         announced_usage_key: _,
         control_change_instruction: _, // the carrier this classification stamps
+        parent_instruction_effect: _,
     } = head;
     let Effect::GainControlAll { target } = effect else {
         return false;
@@ -23207,7 +23217,16 @@ fn publish_player_scope_clause_results(
                 | Effect::DamageEachPlayer { .. }
                 | Effect::Fight { .. }
         ) {
-            state.last_effect_count = None;
+            // CR 608.2c: clear any prevention shield's transient `last_effect_count`
+            // stamped mid-instruction so downstream `EventContextAmount` reads this
+            // completed damage instruction's amount instead.
+            // But preserve it if a parked continuation owns a replacement action amount.
+            let has_parked_replacement_action = state
+                .active_ability_continuation()
+                .is_some_and(|c| c.replacement_action.is_some());
+            if replacement_action_amount().is_none() && !has_parked_replacement_action {
+                state.last_effect_count = None;
+            }
         }
         if let Some(amount) =
             previous_effect_amount_from_events(state, scoped_template, scoped_events)
@@ -29506,7 +29525,13 @@ fn resolve_chain_body(
             // CR 608.2c: clear any prevention shield's transient `last_effect_count`
             // stamped mid-instruction so downstream `EventContextAmount` reads this
             // completed damage instruction's amount instead.
-            state.last_effect_count = None;
+            // But preserve it if any prevention rider in ANY frame owns an event amount,
+            // meaning its damage instruction paused and the rider will resume to read
+            // the prevented amount.
+            let has_prevention_rider_amount = state.any_post_replacement_has_event_amount();
+            if replacement_action_amount().is_none() && !has_prevention_rider_amount {
+                state.last_effect_count = None;
+            }
         }
         if let Some(amount) = previous_effect_amount_from_events(state, ability, parent_events) {
             state.last_effect_amount = Some(amount);

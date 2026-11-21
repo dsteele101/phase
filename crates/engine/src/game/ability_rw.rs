@@ -4795,6 +4795,7 @@ fn walk_ability(
         activation_record: _,
         announced_usage_key: _,
         control_change_instruction: _,
+        parent_instruction_effect: _,
     } = a;
 
     // §4.3.2: a definition's own `player_scope` overrides the inherited scope for

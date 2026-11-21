@@ -675,6 +675,7 @@ pub(crate) fn node_modifiers_offer_choice(a: &ResolvedAbility) -> bool {
         activation_record: _,
         announced_usage_key: _,
         control_change_instruction: _,
+        parent_instruction_effect: _,
     } = a;
 
     // CR 603.5 + CR 608.2d: an optional effect / optional targeting /

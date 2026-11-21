@@ -3934,6 +3934,13 @@ pub struct ResolvedAbility {
     /// `SequentialSibling` subs resolve even when an optional parent is declined.
     #[serde(default, skip_serializing_if = "SubAbilityLink::is_continuation")]
     pub sub_link: SubAbilityLink,
+    /// CR 608.2c: The effect of the parent instruction when this ability is a
+    /// `SequentialSibling` rider. Used to gate referent resolution for damage
+    /// riders (e.g., Marauding Raptor's "If a Dinosaur is dealt damage this way")
+    /// so that incidental referents from earlier instructions (e.g., mana payment
+    /// taps) do not replace the trigger subject for unrelated riders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_instruction_effect: Option<Effect>,
     /// CR 115.1 + CR 608.2c: Copied through from the originating
     /// `AbilityDefinition`. See [`TargetReadOrigin`].
     #[serde(default, skip_serializing_if = "TargetReadOrigin::is_own")]
@@ -4133,6 +4140,7 @@ impl PartialEq for ResolvedAbility {
             repeat_until: a_repeat_until,
             replacement_applied: a_replacement_applied,
             sub_link: a_sub_link,
+            parent_instruction_effect: a_parent_instruction_effect,
             target_reads: a_target_reads,
             entry_onset: a_entry_onset,
             sibling_condition: a_sibling_condition,
@@ -4224,6 +4232,7 @@ impl PartialEq for ResolvedAbility {
             mode_abilities: b_mode_abilities,
             parent_target_missing_reason: b_parent_target_missing_reason,
             control_change_instruction: b_control_change_instruction,
+            parent_instruction_effect: b_parent_instruction_effect,
         } = other;
 
         a_effect == b_effect
@@ -4307,6 +4316,7 @@ impl PartialEq for ResolvedAbility {
             && a_mode_abilities == b_mode_abilities
             && a_parent_target_missing_reason == b_parent_target_missing_reason
             && a_control_change_instruction == b_control_change_instruction
+            && a_parent_instruction_effect == b_parent_instruction_effect
     }
 }
 
@@ -4898,6 +4908,7 @@ impl ResolvedAbility {
             mode_abilities: Vec::new(),
             parent_target_missing_reason: None,
             control_change_instruction: None,
+            parent_instruction_effect: None,
         }
     }
 
