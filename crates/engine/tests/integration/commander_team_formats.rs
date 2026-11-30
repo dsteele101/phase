@@ -312,3 +312,86 @@ fn archc_precombat_main_sets_scheme_in_motion() {
         "SchemeSetInMotion emitted for the archenemy, got {events:?}"
     );
 }
+
+/// CR 800.1 / CR 904.2: Archenemy Commander requires at least 3 players
+/// (1 archenemy + 2 heroes). 2 seats is degenerate and must be rejected.
+#[test]
+fn archc_rejects_two_players() {
+    let result = GameState::new_checked(FormatConfig::archenemy_commander(), 2, 7);
+    assert!(
+        result.is_err(),
+        "2-player Archenemy Commander must be rejected"
+    );
+    let err = result.unwrap_err();
+    assert!(
+        err.to_string().contains("min_players") || err.to_string().contains("at least 3"),
+        "error should mention minimum players: {err}"
+    );
+}
+
+/// CR 904.13b: at 3 seats (1 archenemy + 2 heroes), heroes split 60 as 30/30.
+#[test]
+fn archc_three_seats_life_split() {
+    let state = GameState::new(FormatConfig::archenemy_commander(), 3, 7);
+    assert_eq!(life_of(&state, ARCHENEMY), 60);
+    assert_eq!(life_of(&state, PlayerId(1)), 30);
+    assert_eq!(life_of(&state, PlayerId(2)), 30);
+    assert_eq!(team_life(&state, &[PlayerId(1), PlayerId(2)]), 60);
+}
+
+/// CR 904.13b: at 6 seats (1 archenemy + 5 heroes), heroes split 60 as 12 each.
+#[test]
+fn archc_six_seats_life_split() {
+    let state = GameState::new(FormatConfig::archenemy_commander(), 6, 7);
+    assert_eq!(life_of(&state, ARCHENEMY), 60);
+    for hero in 1..6 {
+        assert_eq!(
+            life_of(&state, PlayerId(hero)),
+            12,
+            "hero {hero} starts at 12"
+        );
+    }
+    let heroes_total: i32 = (1..6).map(|h| life_of(&state, PlayerId(h))).sum();
+    assert_eq!(heroes_total, 60);
+}
+
+/// CR 904.13d: the archenemy's scheme deck loads at 3 and 6 seats.
+#[test]
+fn archc_scheme_deck_loads_at_three_and_six_seats() {
+    // 3 seats
+    let mut state3 = GameState::new(FormatConfig::archenemy_commander(), 3, 7);
+    let mut archenemy_seat3 = edh_seat("Villain");
+    archenemy_seat3.scheme_deck = vec![card_entry("Scheme of Ruin", 10)];
+    load_deck_into_state(
+        &mut state3,
+        &DeckPayload {
+            player: archenemy_seat3,
+            opponent: edh_seat("Hero One"),
+            ai_decks: vec![edh_seat("Hero Two")],
+            ai_difficulties: Vec::new(),
+            booster_pack_pool: None,
+        },
+    );
+    assert_eq!(state3.scheme_deck.len(), 10, "scheme deck loads at 3 seats");
+
+    // 6 seats
+    let mut state6 = GameState::new(FormatConfig::archenemy_commander(), 6, 7);
+    let mut archenemy_seat6 = edh_seat("Villain");
+    archenemy_seat6.scheme_deck = vec![card_entry("Scheme of Ruin", 20)];
+    load_deck_into_state(
+        &mut state6,
+        &DeckPayload {
+            player: archenemy_seat6,
+            opponent: edh_seat("Hero One"),
+            ai_decks: vec![
+                edh_seat("Hero Two"),
+                edh_seat("Hero Three"),
+                edh_seat("Hero Four"),
+                edh_seat("Hero Five"),
+            ],
+            ai_difficulties: Vec::new(),
+            booster_pack_pool: None,
+        },
+    );
+    assert_eq!(state6.scheme_deck.len(), 20, "scheme deck loads at 6 seats");
+}

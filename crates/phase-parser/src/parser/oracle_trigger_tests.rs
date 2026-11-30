@@ -5875,10 +5875,13 @@ fn event_source_tap_lift_preserves_reflexive_and_untap_referents() {
         "When Snaremaster Sprite enters, you may pay {2}. When you do, tap target creature an opponent controls and put a stun counter on it.",
         "Snaremaster Sprite",
     );
+    // The reflexive "When you do" body has its own target selection for
+    // "target creature an opponent controls". It should NOT use ParentTarget
+    // (which would refer to Snaremaster Sprite itself).
     assert!(matches!(
         snare.execute.as_deref().and_then(first_tap),
         Some(Effect::SetTapState {
-            target: TargetFilter::ParentTarget,
+            target: TargetFilter::Typed(_),
             state: TapStateChange::Tap,
             ..
         })

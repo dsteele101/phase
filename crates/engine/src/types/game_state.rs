@@ -39912,7 +39912,8 @@ impl GameState {
     /// amount. Used to preserve `last_effect_count` for a prevention rider whose
     /// damage instruction pauses in a child frame.
     pub fn any_post_replacement_has_event_amount(&self) -> bool {
-        self.resolution_stack.any_post_replacement_has_event_amount()
+        self.resolution_stack
+            .any_post_replacement_has_event_amount()
     }
 
     /// Install a ready continuation carrying no source, no inherited

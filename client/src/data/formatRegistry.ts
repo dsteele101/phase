@@ -354,7 +354,7 @@ export const FORMAT_REGISTRY: readonly FormatMetadata[] = [
     default_config: {
       format: "ArchenemyCommander",
       starting_life: 60,
-      min_players: 2,
+      min_players: 3,
       max_players: 6,
       deck_size: { type: "Exactly", data: 100 },
       singleton: true,

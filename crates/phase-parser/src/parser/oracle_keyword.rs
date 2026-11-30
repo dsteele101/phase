@@ -1884,6 +1884,15 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
         }
     }
 
+    // CR 702.56a: Replicate with em-dash cost — covers non-mana costs such as
+    // Exterminate!'s "Replicate—Tap an untapped Dalek you control."
+    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("replicate\u{2014}").parse(text) {
+        let cost = parse_oracle_cost(rest);
+        if !matches!(cost, AbilityCost::Unimplemented { .. }) {
+            return Some((Keyword::Replicate(cost), ""));
+        }
+    }
+
     // CR 702.120a: Escalate with em-dash cost — covers non-mana costs such as
     // Collective Effort's "Escalate—Tap an untapped creature you control."
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("escalate\u{2014}").parse(text) {

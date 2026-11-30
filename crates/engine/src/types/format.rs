@@ -5134,7 +5134,7 @@ impl FormatConfig {
         FormatConfig {
             format: GameFormat::ArchenemyCommander,
             starting_life: 60,
-            min_players: 2,
+            min_players: 3,
             max_players: 6,
             deck_size: DeckSizeRule::Exactly(100),
             singleton: true,
@@ -7346,8 +7346,8 @@ mod tests {
         assert_eq!(entry.legality_key, Some("commander"));
         let config = FormatConfig::archenemy_commander();
         assert_eq!(entry.default_config, config);
-        // CR 904.13a: one archenemy plus 1-5 heroes.
-        assert_eq!(config.min_players, 2);
+        // CR 904.13a: one archenemy plus 1-5 heroes (min 3 players per CR 800.1/904.2).
+        assert_eq!(config.min_players, 3);
         assert_eq!(config.max_players, 6);
         // CR 904.13b: 60 for the archenemy, shared 60 for the heroes.
         assert_eq!(config.starting_life, 60);

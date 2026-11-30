@@ -39,3 +39,16 @@ describe("Planechase Commander registry membership", () => {
     expect(formats).not.toContain("TwoHeadedGiant");
   });
 });
+
+// ---------------------------------------------------------------------------
+// Archenemy Commander minimum players — CR 800.1 / CR 904.2
+// ---------------------------------------------------------------------------
+
+describe("Archenemy Commander minimum players", () => {
+  it("requires at least 3 players (1 archenemy + 2 heroes minimum)", () => {
+    const meta = formatMetadata("ArchenemyCommander");
+    expect(meta).toBeDefined();
+    expect(meta?.default_config.min_players).toBe(3);
+  });
+});
+

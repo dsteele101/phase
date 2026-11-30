@@ -826,3 +826,128 @@ describe("filterByBracket", () => {
     expect(result.find((d) => d.id === "untagged")).toBeUndefined();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Archenemy Commander pool — construction-family pre-filter
+// ---------------------------------------------------------------------------
+
+describe("Archenemy Commander AI pool includes Commander-family decks", () => {
+  it("includes Commander precons when ArchenemyCommander is selected", async () => {
+    // Mock a Commander precon deck
+    const commanderPrecon: AiDeckCandidate = {
+      id: "test-commander-precon",
+      name: "Test Commander Precon",
+      source: { type: "precon", deckId: "test-commander-precon", code: "CMD" },
+      deck: { main: [], sideboard: [], commander: ["Test Commander"] },
+      coveragePct: 100,
+      archetype: null,
+      bracket: null,
+      declaredBracket: null,
+      comboDeclaration: { kind: "undeclared" },
+      knownFormat: "Commander",
+    };
+
+    // Mock the deck catalog to return our test precon
+    vi.mock("../deckCatalog", async () => {
+      const actual = await vi.importActual("../deckCatalog");
+      return {
+        ...actual,
+        buildDeckCatalog: vi.fn().mockResolvedValue([commanderPrecon]),
+      };
+    });
+
+    // Mock evaluateDeckCompatibility to return compatible
+    vi.mocked(evaluateDeckCompatibility).mockResolvedValue({
+      selected_format_compatible: true,
+      coverage: { total_unique: 0, supported_unique: 0 },
+    });
+
+    // Build the catalog for ArchenemyCommander
+    const catalog = await buildLegalAiDeckCatalog({
+      selectedFormat: "ArchenemyCommander",
+      selectedMatchType: null,
+      selectedChallengeDeck: null,
+    });
+
+    // The Commander precon should be included because it shares the same
+    // construction rules (100-card singleton, command zone, uses commander)
+    expect(catalog.candidates.length).toBe(1);
+    expect(catalog.candidates[0].id).toBe("test-commander-precon");
+  });
+
+  it("includes Commander-tagged saved decks when ArchenemyCommander is selected", async () => {
+    const commanderSavedDeck: AiDeckCandidate = {
+      id: "test-commander-saved",
+      name: "Test Commander Saved",
+      source: { type: "saved", feedId: null },
+      deck: { main: [], sideboard: [], commander: ["Test Commander"] },
+      coveragePct: 100,
+      archetype: null,
+      bracket: null,
+      declaredBracket: null,
+      comboDeclaration: { kind: "undeclared" },
+      knownFormat: "Commander",
+    };
+
+    vi.mock("../deckCatalog", async () => {
+      const actual = await vi.importActual("../deckCatalog");
+      return {
+        ...actual,
+        buildDeckCatalog: vi.fn().mockResolvedValue([commanderSavedDeck]),
+      };
+    });
+
+    vi.mocked(evaluateDeckCompatibility).mockResolvedValue({
+      selected_format_compatible: true,
+      coverage: { total_unique: 0, supported_unique: 0 },
+    });
+
+    const catalog = await buildLegalAiDeckCatalog({
+      selectedFormat: "ArchenemyCommander",
+      selectedMatchType: null,
+      selectedChallengeDeck: null,
+    });
+
+    expect(catalog.candidates.length).toBe(1);
+    expect(catalog.candidates[0].id).toBe("test-commander-saved");
+  });
+
+  it("excludes Standard decks when ArchenemyCommander is selected", async () => {
+    const standardDeck: AiDeckCandidate = {
+      id: "test-standard",
+      name: "Test Standard",
+      source: { type: "saved", feedId: null },
+      deck: { main: [], sideboard: [] },
+      coveragePct: 100,
+      archetype: null,
+      bracket: null,
+      declaredBracket: null,
+      comboDeclaration: { kind: "undeclared" },
+      knownFormat: "Standard",
+    };
+
+    vi.mock("../deckCatalog", async () => {
+      const actual = await vi.importActual("../deckCatalog");
+      return {
+        ...actual,
+        buildDeckCatalog: vi.fn().mockResolvedValue([standardDeck]),
+      };
+    });
+
+    vi.mocked(evaluateDeckCompatibility).mockResolvedValue({
+      selected_format_compatible: true,
+      coverage: { total_unique: 0, supported_unique: 0 },
+    });
+
+    const catalog = await buildLegalAiDeckCatalog({
+      selectedFormat: "ArchenemyCommander",
+      selectedMatchType: null,
+      selectedChallengeDeck: null,
+    });
+
+    // Standard deck has different construction rules (60-card, no singleton,
+    // no command zone, no commander) so it should be excluded
+    expect(catalog.candidates.length).toBe(0);
+  });
+});
+

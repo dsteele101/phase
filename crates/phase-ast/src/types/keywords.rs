@@ -1569,14 +1569,14 @@ pub enum Keyword {
     /// plus a `SpellCast` trigger whose execute is
     /// `replicate_copy_ability_definition()` (a `CopySpell` with
     /// `repeat_for = AdditionalCostPaymentCount`).
-    /// CR 702.56a: Replicate {cost} — additional-cost-on-cast copy
+    /// CR 702.56a: Replicate [cost] — additional-cost-on-cast copy
     /// mechanic. "As an additional cost to cast this spell, you may pay
     /// [cost] any number of times" + "When you cast this spell, if a
     /// replicate cost was paid for it, copy it for each time its
     /// replicate cost was paid. If the spell has any targets, you may
     /// choose new targets for any of the copies." Carries the per-copy
-    /// mana cost.
-    Replicate(ManaCost),
+    /// cost (mana or non-mana).
+    Replicate(AbilityCost),
 
     /// CR 702.113a: Awaken N—{cost} — alternative cost that also puts N +1/+1
     /// counters on target land you control, animating it as a 0/0 Elemental
@@ -3406,7 +3406,9 @@ impl FromStr for Keyword {
                 "squad" => return Ok(Keyword::Squad(parse_keyword_mana_cost(p))),
                 // CR 702.56a: Replicate {cost} — repeatable optional additional
                 // cost paid at cast; copy the spell once per payment.
-                "replicate" => return Ok(Keyword::Replicate(parse_keyword_mana_cost(p))),
+                "replicate" => return Ok(Keyword::Replicate(AbilityCost::Mana {
+                    cost: parse_keyword_mana_cost(p),
+                })),
                 // CR 702.29: Typecycling — "typecycling:{subtype}:{cost}"
                 "typecycling" => {
                     if let Some(colon_pos) = p.find(':') {
@@ -4461,8 +4463,15 @@ fn keyword_from_tagged(variant: &str, data: &serde_json::Value) -> Result<Keywor
         }
         // CR 702.157
         "Squad" => Ok(Keyword::Squad(mana(data)?)),
-        // CR 702.56a: Replicate {cost}
-        "Replicate" => Ok(Keyword::Replicate(mana(data)?)),
+        // CR 702.56a: Replicate [cost] — now carries AbilityCost (mana or non-mana)
+        "Replicate" => {
+            // Accept both legacy ManaCost format and new AbilityCost format
+            if let Ok(ability_cost) = serde_json::from_value::<AbilityCost>(data.clone()) {
+                Ok(Keyword::Replicate(ability_cost))
+            } else {
+                Ok(Keyword::Replicate(AbilityCost::Mana { cost: mana(data)? }))
+            }
+        }
         // CR 702.29
         "Typecycling" => {
             let obj = data.as_object().ok_or("Typecycling: expected object")?;
@@ -4745,7 +4754,7 @@ pub mod test_helpers {
             Keyword::Escalate(pay_life_cost()),
             Keyword::Recover(mc("{2}{R}")),
             Keyword::Cleave(mc("{2}{R}")),
-            Keyword::Replicate(mc("{2}{R}")),
+            Keyword::Replicate(crate::types::ability::AbilityCost::Mana { cost: mc("{2}{R}") }),
             Keyword::Awaken {
                 count: 4,
                 cost: mc("{5}{W}{W}{W}"),

@@ -14149,7 +14149,7 @@ pub(super) fn effective_replicate_additional_cost_instances(
             let cost = super::keywords::resolve_self_mana_in_ability_cost(
                 state,
                 object_id,
-                &AbilityCost::Mana { cost },
+                &cost,
             );
             AdditionalCostInstance::new_with_ordinal(
                 AdditionalCostOrigin::Replicate,

@@ -414,3 +414,4 @@ mod dandan_free_reveal_futility;
 mod dandan_look_top_of_library;
 mod dandan_read_sweep;
 mod daretti_emblem_simultaneous_death;
+mod otherwise_branch_player_choice;

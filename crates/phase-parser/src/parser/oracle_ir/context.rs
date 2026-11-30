@@ -1437,6 +1437,12 @@ impl ParseContext {
             // enclosing condition, so that condition's object classification
             // does not describe it.
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
+            // CR 603.12: the independent body has its own trigger event, so it
+            // should not inherit the enclosing condition's subject (e.g., the
+            // parent trigger's source object). Anaphoric references in the
+            // independent body ("it", "that creature") bind to its own targets,
+            // not the enclosing trigger's subject.
+            subject: None,
             ..self.clone()
         }
     }

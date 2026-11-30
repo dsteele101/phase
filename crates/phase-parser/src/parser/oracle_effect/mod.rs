@@ -50692,13 +50692,26 @@ fn parse_effect_chain_ir_body(
         {
             if let Some(else_text) = strip_inverse_control_otherwise_connector(normalized_text) {
                 let else_def = {
-                    let ir = parse_effect_chain_ir_with_damage_context(
-                        &else_text,
-                        kind,
-                        ctx,
-                        0,
-                        Some(damage_context),
-                    );
+                    // CR 608.2c: carry the enclosing chosen-player count and scope into
+                    // the nested parse, mirroring the coin-flip branch fix (#10174).
+                    let ir = match chain_chosen_player_scope.as_ref() {
+                        Some(scope) => ctx.with_player_scope(scope.clone(), |ctx| {
+                            parse_effect_chain_ir_with_damage_context(
+                                &else_text,
+                                kind,
+                                ctx,
+                                chain_chosen_player_count,
+                                Some(damage_context),
+                            )
+                        }),
+                        None => parse_effect_chain_ir_with_damage_context(
+                            &else_text,
+                            kind,
+                            ctx,
+                            chain_chosen_player_count,
+                            Some(damage_context),
+                        ),
+                    };
                     lower_effect_chain_ir(&ir)
                 };
                 // Bound by construction: this arm is reached only inside
@@ -50763,13 +50776,26 @@ fn parse_effect_chain_ir_body(
             let saved_parent_target_available = ctx.parent_target_available;
             ctx.parent_target_available = saved_parent_target_available || else_inherits_parent;
             let mut else_def = {
-                let ir = parse_effect_chain_ir_with_damage_context(
-                    else_text,
-                    kind,
-                    ctx,
-                    0,
-                    Some(damage_context),
-                );
+                // CR 608.2c: carry the enclosing chosen-player count and scope into
+                // the nested parse, mirroring the coin-flip branch fix (#10174).
+                let ir = match chain_chosen_player_scope.as_ref() {
+                    Some(scope) => ctx.with_player_scope(scope.clone(), |ctx| {
+                        parse_effect_chain_ir_with_damage_context(
+                            else_text,
+                            kind,
+                            ctx,
+                            chain_chosen_player_count,
+                            Some(damage_context),
+                        )
+                    }),
+                    None => parse_effect_chain_ir_with_damage_context(
+                        else_text,
+                        kind,
+                        ctx,
+                        chain_chosen_player_count,
+                        Some(damage_context),
+                    ),
+                };
                 lower_effect_chain_ir(&ir)
             };
             ctx.parent_target_available = saved_parent_target_available;

@@ -12,6 +12,34 @@ if (args.length) checkProtocolHistory(root, args[1]);
 const versions = checkProtocolVersions(root);
 const read = (path) => readFileSync(resolve(root, path), "utf8");
 
+/**
+ * This script has two verification "legs" with different directional guarantees:
+ *
+ * 1. REFUSE leg (bare-integer check, lines 91-97): admits only. It throws when it
+ *    FINDS a bare-integer assignment to a protocol constant. A correct tree (no
+ *    bare integers on derived constants) is never refused. False refusals are
+ *    impossible — if it throws, the defect is real.
+ *
+ * 2. REQUIRE leg (requirePattern calls throughout): can refuse a correct tree.
+ *    It throws when a required pattern is NOT found. A stylistic change to a
+ *    required form (e.g., quote style, spacing, formatting) can make the regex
+ *    fail to match even though the code is semantically correct. This is a false
+ *    refusal of a correct tree.
+ *
+ * Both legs search the FULL SOURCE TEXT including comments. A comment that
+ * quotes a required pattern will satisfy the REQUIRE leg (comment-quoted hole),
+ * and a comment that contains a forbidden pattern will trigger the REFUSE leg.
+ * This is a known limitation: the patterns are not parsed, only regex-matched.
+ *
+ * Historical note: the prior version of this script (pre-2a47567b6) checked test
+ * titles via extracted double-quoted `it("...")`/`describe("...")` slices. That
+ * narrowing was admit-only for the REFUSE leg (superseded version in title) but
+ * NOT for the REQUIRE leg (current version in title) — a backtick-quoted title
+ * fell out of the slice and red a correct tree. The gateBlock checks over raw
+ * source had the same comment-quoted hole for both legs. The current design
+ * avoids test-title checks entirely; protocol version alignment is enforced by
+ * the registry/change-record system in protocol-versions.mjs.
+ */
 function requirePattern(source, pattern, label) {
   if (!pattern.test(source)) throw new Error(`Required protocol ownership/policy not found in ${label}`);
 }

@@ -50,6 +50,7 @@ import {
 } from "../types.ts";
 import { CARD_CANDIDATE_PROJECTION_VERSION } from "../candidateKeys.ts";
 import { syntheticCachePath } from "./records.ts";
+import type { VisualPackObjectStore } from "./objectStore.ts";
 import {
   countScryfallAssets,
   forEachScryfallAsset,
@@ -550,15 +551,12 @@ function headroomFor(projectedBytes: number, outlook: StorageOutlook): StorageHe
   return projectedBytes <= outlook.availableBytes ? "sufficient" : "insufficient";
 }
 
-async function cacheContains(cache: Cache, path: string): Promise<boolean> {
-  return (await cache.match(path)) !== undefined;
+async function cacheContains(store: VisualPackObjectStore, path: string): Promise<boolean> {
+  return store.contains(path);
 }
 
-async function cacheMatchesObject(cache: Cache, record: ObjectRecord): Promise<boolean> {
-  const response = await cache.match(record.path);
-  if (!response) return false;
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  return bytes.byteLength === record.byteLength && await sha256(bytes) === record.object;
+async function cacheMatchesObject(store: VisualPackObjectStore, record: ObjectRecord): Promise<boolean> {
+  return store.matches(record.path, record.object, record.byteLength);
 }
 
 const CONTENT_HASH = /^[0-9a-f]{64}$/;
@@ -585,9 +583,9 @@ function reusableDescriptorRow(
     && record.path === syntheticCachePath(record.object, record.media);
 }
 
-async function allCachedObjectsMatch(cache: Cache, records: readonly ObjectRecord[]): Promise<boolean> {
+async function allCachedObjectsMatch(store: VisualPackObjectStore, records: readonly ObjectRecord[]): Promise<boolean> {
   for (const record of records) {
-    if (!await cacheMatchesObject(cache, record)) return false;
+    if (!await cacheMatchesObject(store, record)) return false;
   }
   return true;
 }
@@ -625,14 +623,8 @@ async function fetchImage(descriptor: ScryfallAssetDescriptor, signal: AbortSign
   return new Uint8Array(await response.arrayBuffer());
 }
 
-async function storeVerifiedObject(cache: Cache, path: string, media: VisualPackMedia, bytes: Uint8Array): Promise<void> {
-  await cache.put(path, new Response(bytes, {
-    headers: {
-      "Content-Type": media,
-      "Content-Length": String(bytes.byteLength),
-      "Cache-Control": "public, max-age=31536000, immutable",
-    },
-  }));
+async function storeVerifiedObject(store: VisualPackObjectStore, path: string, media: VisualPackMedia, bytes: Uint8Array): Promise<void> {
+  await store.write(path, media, bytes);
 }
 
 export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, DeckLibraryBackgroundLifecycle {
@@ -656,10 +648,13 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
   private backgroundLifecycleGeneration = 0;
   private work = Promise.resolve();
 
-  private constructor(private readonly database: IDBPDatabase<ScryfallVisualPackSchema>) {}
+  private constructor(
+    private readonly database: IDBPDatabase<ScryfallVisualPackSchema>,
+    private readonly store: VisualPackObjectStore,
+  ) {}
 
-  static async create(): Promise<ScryfallBrowserVisualPackBackend> {
-    const backend = new ScryfallBrowserVisualPackBackend(await openDatabase());
+  static async create(store: VisualPackObjectStore): Promise<ScryfallBrowserVisualPackBackend> {
+    const backend = new ScryfallBrowserVisualPackBackend(await openDatabase(), store);
     const pending = await backend.database.getAll("operations");
     for (const operation of pending) {
       if (await backend.cancelStaleCandidateProjectionOperation(operation.id)) continue;
@@ -896,7 +891,7 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
     descriptor: ScryfallAssetDescriptor,
     root: CatalogRoot,
     signal: AbortSignal,
-    cache: Cache,
+    store: VisualPackObjectStore,
     donors: () => Promise<Map<string, ObjectContent>>,
   ): Promise<void> {
     const id = objectId(root, descriptor.packId, descriptor.assetKey);
@@ -917,8 +912,8 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
         || !sameCandidates
         || descriptorMetadataChanged;
       const reusable = needsVerifiedReuse
-        ? reusableDescriptorRow(existing, id, root, descriptor) && await cacheMatchesObject(cache, existing)
-        : await cacheContains(cache, existing.path);
+        ? reusableDescriptorRow(existing, id, root, descriptor) && await cacheMatchesObject(store, existing)
+        : await cacheContains(store, existing.path);
       if (reusable) {
         // A seen-but-uncompleted object belongs to a fresh/retried operation.
         // Complete its guarded receipt even when its metadata already matches,
@@ -948,13 +943,13 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
     // justify anything here by "verify/repair will fix it".
     const donor = existing ? undefined : (await donors()).get(contentId(descriptor.assetKey, descriptor.sourceUrl));
     let content: ObjectContent;
-    if (donor && await cacheContains(cache, donor.path)) {
+    if (donor && await cacheContains(store, donor.path)) {
       content = donor;
     } else {
       const bytes = await fetchImage(descriptor, signal);
       const object = await sha256(bytes);
       content = { object, byteLength: bytes.byteLength, path: syntheticCachePath(object, descriptor.media) };
-      await storeVerifiedObject(cache, content.path, descriptor.media, bytes);
+      await storeVerifiedObject(store, content.path, descriptor.media, bytes);
     }
     const metadata: ObjectRecord = Object.freeze({
       id,
@@ -1119,11 +1114,11 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
    * set exactly when some remaining row references it — so WHICH paths are
    * deleted does not move for either caller.
    */
-  private async sweepUnreferenced(paths: ReadonlySet<string>, cache: Cache): Promise<void> {
+  private async sweepUnreferenced(paths: ReadonlySet<string>, store: VisualPackObjectStore): Promise<void> {
     if (paths.size === 0) return;
     const referenced = new Set((await this.database.getAll("objects")).map((entry) => entry.path));
     for (const path of paths) {
-      if (!referenced.has(path)) await cache.delete(path);
+      if (!referenced.has(path)) await store.delete(path);
     }
   }
 
@@ -1160,7 +1155,7 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
     selectedPack: PackId,
     root: CatalogRoot,
     dropped: ReadonlySet<string>,
-    cache: Cache,
+    store: VisualPackObjectStore,
   ): Promise<void> {
     const paths = new Set(dropped);
     const transaction = this.database.transaction(["packs", "objects", "operations"], "readwrite");
@@ -1183,11 +1178,11 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
       cursor = await cursor.continue();
     }
     await transaction.done;
-    await this.sweepUnreferenced(paths, cache);
+    await this.sweepUnreferenced(paths, store);
   }
 
-  private async collectCuratedGarbage(root: CatalogRoot, dropped: ReadonlySet<string>, cache: Cache): Promise<void> {
-    await this.collectLocalPackGarbage(packId("curated"), root, dropped, cache);
+  private async collectCuratedGarbage(root: CatalogRoot, dropped: ReadonlySet<string>, store: VisualPackObjectStore): Promise<void> {
+    await this.collectLocalPackGarbage(packId("curated"), root, dropped, store);
   }
 
   private async finish(selectedOperation: OperationId, signal?: AbortSignal): Promise<void> {
@@ -1321,7 +1316,7 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
       return;
     }
     if (signal.aborted) return;
-    const cache = await caches.open(CACHE);
+    const cache = this.store;
     for (const [index, selector] of operation.selectors.entries()) {
       operation = await this.database.get("operations", selectedOperation);
       if (!operation || operation.state === "cancel_requested" || operation.state === "cancelled" || signal.aborted) break;
@@ -1376,7 +1371,7 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
         const task: Promise<void> = (async () => {
           const current = await this.database.get("operations", selectedOperation);
           if (!current || current.state === "cancel_requested" || current.state === "cancelled" || signal.aborted) return;
-          await this.installObject(current, descriptor, root, signal, cache, donors);
+          await this.installObject(current, descriptor, root, signal, this.store, donors);
           reportProgress();
         })().catch((error) => {
           failure ??= error;
@@ -1425,8 +1420,8 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
       // under Scryfall, so it is the only one that strands rows and images
       // behind on a change of preference. Every other selector is left exactly
       // as it was: it discards `dropped` and collects no garbage.
-      if (selectedPack === packId("curated")) await this.collectCuratedGarbage(root, dropped, cache);
-      else if (selectedPack === packId("deck_library")) await this.collectLocalPackGarbage(selectedPack, root, dropped, cache);
+      if (selectedPack === packId("curated")) await this.collectCuratedGarbage(root, dropped, this.store);
+      else if (selectedPack === packId("deck_library")) await this.collectLocalPackGarbage(selectedPack, root, dropped, this.store);
       this.emit({ phase: "running", operation: await this.operationStatus(selectedOperation), error: null });
     }
     operation = await this.database.get("operations", selectedOperation);
@@ -1988,7 +1983,7 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
           packId("deck_library"),
           receipt.root,
           new Set(),
-          await caches.open(CACHE),
+          this.store,
         );
       }
       return null;
@@ -2151,8 +2146,7 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
             const rows = (await this.database.getAllFromIndex("objects", "by-pack", selectedPack))
               .filter((row) => row.root === receipt.root)
             repairDescriptors = rows.map(descriptorFromObject);
-            const cache = await caches.open(CACHE);
-            deckLibraryRepairNeedsWork = !await allCachedObjectsMatch(cache, rows);
+            deckLibraryRepairNeedsWork = !await allCachedObjectsMatch(this.store, rows);
           }
           selectors.push(selectorForPack(selectedPack, receipt?.root ?? catalog.root));
         }
@@ -2321,7 +2315,7 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
         await Promise.all([...new Set(invalidatedDeckLibraryOperations)].map(async (selectedOperation) =>
           this.workers.get(selectedOperation)?.settled));
       }
-      await this.sweepUnreferenced(paths, await caches.open(CACHE));
+      await this.sweepUnreferenced(paths, this.store);
       return { removed: removed.map((entry) => ({ packId: entry.packId, catalogRoot: entry.root })), revision: installedRevision(revision), cleanupIssues: [] };
     } catch (error) {
       throw backendError(error);
@@ -2332,17 +2326,18 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
     try {
       const current = await state(this.database);
       const objects = await this.database.getAll("objects");
-      const cache = await caches.open(CACHE);
       const issues: VerificationResponse["issues"] = [];
       for (const object of objects) {
-        const response = await cache.match(object.path);
-        if (!response) {
+        const exists = await this.store.contains(object.path);
+        if (!exists) {
           issues.push({ kind: "missing_object" });
           continue;
         }
         if (mode === "full") {
-          const bytes = new Uint8Array(await response.arrayBuffer());
-          if (bytes.byteLength !== object.byteLength || await sha256(bytes) !== object.object) issues.push({ kind: "corrupt_object" });
+          const bytes = await this.store.read(object.path);
+          if (!bytes || bytes.byteLength !== object.byteLength || await sha256(bytes) !== object.object) {
+            issues.push({ kind: "corrupt_object" });
+          }
         }
       }
       return { revision: installedRevision(current.revision), issues };
@@ -2355,7 +2350,6 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
     try {
       const current = await state(this.database);
       const installed = await this.database.getAll("packs");
-      const cache = await caches.open(CACHE);
       const entries: ResolutionResponse["entries"] = [];
       for (const [ordinal, key] of keys.entries()) {
         const matches: ResolutionResponse["entries"][number]["matches"] = [];
@@ -2366,7 +2360,7 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
           const objects = candidateObjects?.filter((object) => object.packId === selectedPack.packId)
             ?? await this.database.getAllFromIndex("objects", "by-pack", selectedPack.packId);
           for (const object of objects) {
-            if (object.root !== selectedPack.root || !sameResolutionKey(object, key) || !await cache.match(object.path)) continue;
+            if (object.root !== selectedPack.root || !sameResolutionKey(object, key) || !await this.store.contains(object.path)) continue;
             matches.push({ packId: object.packId, assetKey: object.assetKey, catalogRoot: object.root, url: object.path, media: object.media });
           }
         }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
-import type { ChallengeDeck, GameFormat, MatchType } from "../adapter/types";
+import type { ChallengeDeck, FormatConfig, GameFormat, MatchType } from "../adapter/types";
+import { formatMetadata } from "../data/formatRegistry";
 import { estimateDeckBracket } from "./bracketEstimate";
 import { evaluateDeckCompatibility } from "./deckCompatibility";
 import {
@@ -147,12 +148,24 @@ async function resolveBracket(
   }
 }
 
+function deckConstructionKey(config: FormatConfig): string {
+  return `${config.deck_size.type}:${config.deck_size.data}|${config.singleton}|${config.command_zone}|${config.uses_commander}`;
+}
+
 async function legalCandidate(
   candidate: AiDeckCandidate,
   options: AiDeckCatalogOptions,
 ): Promise<AiDeckCandidate | null> {
   const { knownFormat } = candidate;
-  if (knownFormat && options.selectedFormat && knownFormat !== options.selectedFormat) return null;
+  if (knownFormat && options.selectedFormat) {
+    const candidateMeta = formatMetadata(knownFormat);
+    const selectedMeta = formatMetadata(options.selectedFormat);
+    if (candidateMeta && selectedMeta) {
+      const candidateKey = deckConstructionKey(candidateMeta.default_config);
+      const selectedKey = deckConstructionKey(selectedMeta.default_config);
+      if (candidateKey !== selectedKey) return null;
+    }
+  }
 
   // Precon decks MUST still pass the legality check (CR 903 + the Commander
   // Rules Committee ban list). WotC ships precons with cards that later get

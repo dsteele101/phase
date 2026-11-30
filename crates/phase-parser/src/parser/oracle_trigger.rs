@@ -2322,14 +2322,17 @@ pub(crate) fn parse_trigger_line_with_index_ir(
                 // parsed:
                 // - CR 118.12: a hoisted unless-payment with a targeted payer is
                 //   announced before the body's own target;
-                // - CR 603.3d + CR 115.6: the body-wide optional-target phrasing
-                //   (`has_up_to`, from an "up to one" anywhere in the body)
-                //   makes the root's own target declinable;
                 // - CR 101.1 over CR 608.2b: "This ability still resolves if its
                 //   target becomes illegal" lets the ability resolve with the
                 //   root's target pruned, and the gate would read no controller.
-                let body_root = if has_up_to
-                    || matches!(disposition, IllegalTargetsDisposition::StillResolves)
+                // Per-clause optional-target authority (CR 115.1d + CR 115.6) is
+                // derived by the clause-level fixup in `apply_optional_target_fixup`,
+                // not by a trigger-body scan. The old `has_up_to` scan incorrectly
+                // made a mandatory first target optional when a later clause printed
+                // "up to one" (Hunter's Bow, Novel Nunchaku, Iron Hills Stalwart,
+                // Blacksmith's Talent, Burning Sun's Avatar, Rakdos Firewheeler,
+                // Attentive Skywarden, The Golden-Gear Colossus).
+                let body_root = if matches!(disposition, IllegalTargetsDisposition::StillResolves)
                     || unless_pay.as_ref().is_some_and(|modifier| {
                         crate::types::ability::payer_is_declared_target(&modifier.payer)
                     }) {
@@ -2488,29 +2491,6 @@ fn lower_trigger_effect_chain_with_provenance(
         )
     {
         ability.player_scope = Some(PlayerFilter::TriggeringPlayer);
-    }
-    // CR 115.1d: Singleton "up to one target ..." effects that lower
-    // without a `multi_target` spec still permit choosing zero targets.
-    // Do not stamp this onto non-target head clauses in chains like
-    // "draw a card. Attach any number of target Equipment ..."
-    // CR 115.6 + CR 601.2c: an `Attach` clause owns its HOST quantifier through
-    // the clause-level host capture (`imp::UtilityImperativeAst::Attach::
-    // host_target`), not through a trigger-body scan. The old stamp let any
-    // later "up to one target" in the same trigger body mark a mandatory Attach
-    // host optional (Hunter's Bow, Novel Nunchaku), so the resolver's declined-
-    // host no-op made an illegal decline look legal.
-    if modifiers.has_up_to
-        && ability.multi_target.is_none()
-        && !matches!(
-            *ability.effect,
-            crate::types::ability::Effect::Attach { .. }
-        )
-        && ability
-            .effect
-            .target_filter()
-            .is_some_and(|filter| !filter.is_context_ref())
-    {
-        ability.optional_targeting = true;
     }
     // CR 603.5: A triggered ability whose effect is optional ("may") goes
     // on the stack regardless; the choice is made when it resolves. Carry
