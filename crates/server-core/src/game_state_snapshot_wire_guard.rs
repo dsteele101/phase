@@ -29,6 +29,12 @@ pub const MAX_SNAPSHOT_LEGAL_ACTIONS: usize = MAX_ACTION_LIST_LEN;
 pub const MAX_SNAPSHOT_SPELL_COSTS: usize = 1_000;
 /// Max total legal actions across all per-object buckets in one update.
 pub const MAX_SNAPSHOT_LEGAL_ACTIONS_BY_OBJECT_TOTAL: usize = MAX_ACTION_LIST_LEN;
+/// Max deferred triggers in a single `StateUpdate`.
+/// Bounded by MAX_PENDING_TOUCH_TRIGGERS (64) per player × max players (8) + other triggers.
+pub const MAX_SNAPSHOT_DEFERRED_TRIGGERS: usize = 2_000;
+/// Max stack entries in a single `StateUpdate`.
+/// Bounded by similar reasoning.
+pub const MAX_SNAPSHOT_STACK: usize = 2_000;
 
 /// The largest frame the server sends; the desktop bridge's read bound equals it.
 pub const MAX_SERVER_FRAME_BYTES: usize = 256 << 20;
@@ -96,12 +102,24 @@ pub fn guard_state_snapshot_broadcast(parts: StateSnapshotParts<'_>) -> Result<(
         legal_actions_by_object_total(parts.legal_actions_by_object),
         MAX_SNAPSHOT_LEGAL_ACTIONS_BY_OBJECT_TOTAL,
     )?;
+    bound_count(
+        "deferred_triggers",
+        parts.state.deferred_triggers.len(),
+        MAX_SNAPSHOT_DEFERRED_TRIGGERS,
+    )?;
+    bound_count("stack", parts.state.stack.len(), MAX_SNAPSHOT_STACK)?;
     Ok(())
 }
 
 /// Validate a bare `GameState` before spectator `GameStarted` filtering.
 pub fn guard_game_state_for_broadcast(state: &GameState) -> Result<(), String> {
-    bound_count("state.objects", state.objects.len(), MAX_SNAPSHOT_OBJECTS)
+    bound_count("state.objects", state.objects.len(), MAX_SNAPSHOT_OBJECTS)?;
+    bound_count(
+        "deferred_triggers",
+        state.deferred_triggers.len(),
+        MAX_SNAPSHOT_DEFERRED_TRIGGERS,
+    )?;
+    bound_count("stack", state.stack.len(), MAX_SNAPSHOT_STACK)
 }
 
 #[cfg(test)]
@@ -260,5 +278,111 @@ mod tests {
         }
         let err = guard_game_state_for_broadcast(&state).unwrap_err();
         assert!(err.contains("state.objects"));
+    }
+
+    #[test]
+    fn snapshot_rejects_oversized_deferred_triggers() {
+        let mut state = GameState::new_two_player(1);
+        // Create a minimal pending trigger context to fill deferred_triggers
+        use engine::game::triggers::PendingTriggerContext;
+        use engine::types::events::GameEvent;
+        use engine::types::triggers::TriggerDefinition;
+        use engine::types::ability::AbilityDefinition;
+        use engine::types::identifiers::ObjectId;
+        let ctx = PendingTriggerContext {
+            pending: TriggerDefinition {
+                mode: engine::types::triggers::TriggerMode::Enters,
+                ..Default::default()
+            },
+            trigger_events: vec![],
+            ability: AbilityDefinition::default(),
+            source_object_id: ObjectId(1),
+            controller: PlayerId(0),
+        };
+        for _ in 0..=MAX_SNAPSHOT_DEFERRED_TRIGGERS {
+            state.deferred_triggers.push(ctx.clone());
+        }
+        let legal_actions_by_object = HashMap::new();
+        let spell_costs = HashMap::new();
+        let parts = StateSnapshotParts {
+            state: &state,
+            events: &[],
+            log_entries: &[],
+            legal_actions: &[],
+            legal_actions_by_object: &legal_actions_by_object,
+            spell_costs: &spell_costs,
+        };
+        let err = guard_state_snapshot_broadcast(parts).unwrap_err();
+        assert!(err.contains("deferred_triggers"));
+    }
+
+    #[test]
+    fn snapshot_rejects_oversized_stack() {
+        let mut state = GameState::new_two_player(1);
+        use engine::types::game_state::{StackEntry, StackEntryKind};
+        use engine::types::identifiers::ObjectId;
+        let entry = StackEntry {
+            id: ObjectId(1),
+            kind: StackEntryKind::Spell { targets: vec![] },
+            controller: PlayerId(0),
+            ..Default::default()
+        };
+        for _ in 0..=MAX_SNAPSHOT_STACK {
+            state.stack.push(entry.clone());
+        }
+        let legal_actions_by_object = HashMap::new();
+        let spell_costs = HashMap::new();
+        let parts = StateSnapshotParts {
+            state: &state,
+            events: &[],
+            log_entries: &[],
+            legal_actions: &[],
+            legal_actions_by_object: &legal_actions_by_object,
+            spell_costs: &spell_costs,
+        };
+        let err = guard_state_snapshot_broadcast(parts).unwrap_err();
+        assert!(err.contains("stack"));
+    }
+
+    #[test]
+    fn game_state_guard_rejects_oversized_deferred_triggers() {
+        let mut state = GameState::new_two_player(1);
+        use engine::game::triggers::PendingTriggerContext;
+        use engine::types::triggers::TriggerDefinition;
+        use engine::types::ability::AbilityDefinition;
+        use engine::types::identifiers::ObjectId;
+        let ctx = PendingTriggerContext {
+            pending: TriggerDefinition {
+                mode: engine::types::triggers::TriggerMode::Enters,
+                ..Default::default()
+            },
+            trigger_events: vec![],
+            ability: AbilityDefinition::default(),
+            source_object_id: ObjectId(1),
+            controller: PlayerId(0),
+        };
+        for _ in 0..=MAX_SNAPSHOT_DEFERRED_TRIGGERS {
+            state.deferred_triggers.push(ctx.clone());
+        }
+        let err = guard_game_state_for_broadcast(&state).unwrap_err();
+        assert!(err.contains("deferred_triggers"));
+    }
+
+    #[test]
+    fn game_state_guard_rejects_oversized_stack() {
+        let mut state = GameState::new_two_player(1);
+        use engine::types::game_state::{StackEntry, StackEntryKind};
+        use engine::types::identifiers::ObjectId;
+        let entry = StackEntry {
+            id: ObjectId(1),
+            kind: StackEntryKind::Spell { targets: vec![] },
+            controller: PlayerId(0),
+            ..Default::default()
+        };
+        for _ in 0..=MAX_SNAPSHOT_STACK {
+            state.stack.push(entry.clone());
+        }
+        let err = guard_game_state_for_broadcast(&state).unwrap_err();
+        assert!(err.contains("stack"));
     }
 }
