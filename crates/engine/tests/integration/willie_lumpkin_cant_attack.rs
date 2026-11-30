@@ -85,12 +85,12 @@ fn willie_cant_attack_clause_parses_to_player_scoped_prohibition() {
             // REVERT-FAIL: reverting the Willie parser leaves `Effect::Unimplemented`.
             assert_eq!(
                 *defended,
-                Some(AttackTargetFilter::PlayerOrPermanents),
+                AttackTargetFilter::PlayerOrPermanents,
                 "Willie defends 'you or permanents you control' (battles included)"
             );
             // NEGATIVE: must NOT be the planeswalker-only scope (proves the
             // permanents-vs-planeswalkers distinction).
-            assert_ne!(*defended, Some(AttackTargetFilter::PlayerOrPlaneswalker));
+            assert_ne!(*defended, AttackTargetFilter::PlayerOrPlaneswalker);
             assert_eq!(
                 *affected_players,
                 RestrictionPlayerScope::ParentTargetedPlayer,
@@ -152,7 +152,7 @@ fn board_with_restriction() -> (GameState, ObjectId, ObjectId, ObjectId, ObjectI
                 affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended: Some(AttackTargetFilter::PlayerOrPermanents),
+                    defended: AttackTargetFilter::PlayerOrPermanents,
                     protected_player: None,
                     protected_scope: None,
                 },
@@ -439,7 +439,7 @@ fn legacy_willie_planeswalker_only_restriction_snapshots_selected_player() {
             affected_players: RestrictionPlayerScope::SpecificPlayer(RESTRICTED),
             expiry: RestrictionExpiry::UntilEndOfNextTurnOf { player: RESTRICTED },
             activity: ProhibitedActivity::Attack {
-                defended: Some(AttackTargetFilter::Planeswalker { subtype: None }),
+                defended: AttackTargetFilter::Planeswalker { subtype: None },
                 protected_player: Some(PROTECTED),
                 protected_scope: None,
             },
@@ -661,7 +661,7 @@ fn willie_damaged_opponent_announces_the_optional_draw() {
                     affected_players: RestrictionPlayerScope::SpecificPlayer(RESTRICTED),
                     expiry: RestrictionExpiry::UntilEndOfNextTurnOf { player: RESTRICTED },
                     activity: ProhibitedActivity::Attack {
-                        defended: Some(AttackTargetFilter::PlayerOrPermanents),
+                        defended: AttackTargetFilter::PlayerOrPermanents,
                         protected_player: Some(PROTECTED),
                         protected_scope: None,
                     },

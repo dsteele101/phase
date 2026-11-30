@@ -272,7 +272,6 @@ mod parser_oracle_effect;
 mod part_in_friendship_conditional_reveal;
 mod pass_priority_structural_legality;
 mod pay_x_effect_payment_ceiling;
-mod peace_in_our_time_cant_attack_11488;
 mod per_object_control_handoff;
 mod per_object_player_assignment;
 mod period_confirm_rows;

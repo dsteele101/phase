@@ -185,7 +185,7 @@ fn full_card_parses_both_clauses_no_unimplemented() {
             Effect::AddRestriction {
                 restriction: GameRestriction::ProhibitActivity {
                     activity: ProhibitedActivity::Attack {
-                        defended: Some(AttackTargetFilter::PlayerOrPlaneswalker),
+                        defended: AttackTargetFilter::PlayerOrPlaneswalker,
                         protected_player: None,
                         protected_scope: None,
                     },

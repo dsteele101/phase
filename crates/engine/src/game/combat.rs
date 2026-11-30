@@ -6187,17 +6187,14 @@ fn attack_passes_temporary_prohibition(
         if !attacker_is_affected {
             continue;
         }
-        // CR 508.1c: an unscoped prohibition (`None`) bars every attack target.
-        if defended.as_ref().is_none_or(|defended| {
-            crate::game::restrictions::attack_target_matches_defended_scope(
-                state,
-                *source,
-                Some(&target),
-                defended,
-                protected,
-                protected,
-            )
-        }) {
+        if crate::game::restrictions::attack_target_matches_defended_scope(
+            state,
+            *source,
+            Some(&target),
+            defended,
+            protected,
+            protected,
+        ) {
             return false;
         }
     }
@@ -12792,7 +12789,7 @@ mod tests {
                 affected_players: crate::types::ability::RestrictionPlayerScope::AllPlayers,
                 expiry: crate::types::ability::RestrictionExpiry::EndOfTurn,
                 activity: crate::types::ability::ProhibitedActivity::Attack {
-                    defended: Some(crate::types::triggers::AttackTargetFilter::Player),
+                    defended: crate::types::triggers::AttackTargetFilter::Player,
                     protected_player: None,
                     protected_scope: Some(
                         crate::types::ability::RestrictionPlayerScope::ParentObjectTarget {
@@ -12840,7 +12837,7 @@ mod tests {
                     player: PlayerId(1),
                 },
                 activity: crate::types::ability::ProhibitedActivity::Attack {
-                    defended: Some(crate::types::triggers::AttackTargetFilter::Player),
+                    defended: crate::types::triggers::AttackTargetFilter::Player,
                     protected_player: Some(PlayerId(0)),
                     protected_scope: None,
                 },

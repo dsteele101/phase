@@ -148,25 +148,10 @@ fn fill_runtime_fields(
         } => {
             use crate::types::ability::RestrictionPlayerScope;
             match affected_players {
-                RestrictionPlayerScope::TargetedPlayer => {
+                RestrictionPlayerScope::TargetedPlayer
+                | RestrictionPlayerScope::ParentTargetedPlayer => {
                     *affected_players =
                         RestrictionPlayerScope::SpecificPlayer(resolved_target_player);
-                }
-                // CR 608.2c + CR 102.1: "that player" / "they" reuses the parent
-                // instruction's player — a declared player target, or else the
-                // trigger's scoped player (a phase trigger's active player, as in
-                // Peace in Our Time, where the draw is untargeted).
-                RestrictionPlayerScope::ParentTargetedPlayer => {
-                    let parent_player = ability
-                        .targets
-                        .iter()
-                        .find_map(|t| match t {
-                            crate::types::ability::TargetRef::Player(pid) => Some(*pid),
-                            crate::types::ability::TargetRef::Object(_) => None,
-                        })
-                        .or(ability.scoped_player)
-                        .unwrap_or(resolved_target_player);
-                    *affected_players = RestrictionPlayerScope::SpecificPlayer(parent_player);
                 }
                 // CR 508.5 / CR 508.5a: capture the defending player as the
                 // restriction is created — they are fixed once attackers are
@@ -668,7 +653,7 @@ mod tests {
                     affected_players: RestrictionPlayerScope::ScopedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: Some(AttackTargetFilter::PlayerOrPermanents),
+                        defended: AttackTargetFilter::PlayerOrPermanents,
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -698,7 +683,7 @@ mod tests {
                     player: PlayerId(1)
                 },
                 activity: ProhibitedActivity::Attack {
-                    defended: Some(AttackTargetFilter::PlayerOrPermanents),
+                    defended: AttackTargetFilter::PlayerOrPermanents,
                     protected_player: Some(PlayerId(0)),
                     protected_scope: None,
                 },
@@ -721,7 +706,7 @@ mod tests {
                     affected_players: RestrictionPlayerScope::ScopedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: Some(AttackTargetFilter::Player),
+                        defended: AttackTargetFilter::Player,
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -759,7 +744,7 @@ mod tests {
                     affected_players: RestrictionPlayerScope::ScopedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: Some(AttackTargetFilter::PlayerOrPlaneswalker),
+                        defended: AttackTargetFilter::PlayerOrPlaneswalker,
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -787,7 +772,7 @@ mod tests {
                     player: PlayerId(0)
                 },
                 activity: ProhibitedActivity::Attack {
-                    defended: Some(AttackTargetFilter::PlayerOrPlaneswalker),
+                    defended: AttackTargetFilter::PlayerOrPlaneswalker,
                     protected_player: Some(PlayerId(0)),
                     protected_scope: None,
                 },

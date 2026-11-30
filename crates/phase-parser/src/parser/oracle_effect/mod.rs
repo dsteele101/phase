@@ -8445,7 +8445,7 @@ fn try_parse_that_player_cant_attack_prohibition(tp: TextPair<'_>) -> Option<Par
                     affected_players: RestrictionPlayerScope::ScopedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: Some(defended),
+                        defended,
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -8539,7 +8539,7 @@ fn try_parse_that_player_cant_attack_prohibition(tp: TextPair<'_>) -> Option<Par
                 // in `add_restriction`.
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended: Some(defended),
+                    defended,
                     protected_player: None,
                     protected_scope: None,
                 },
@@ -8595,7 +8595,7 @@ fn try_parse_you_cant_attack_targeted_player_prohibition(
                 // CR 514.2: end-of-current-turn cleanup for "this turn".
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended: Some(AttackTargetFilter::Player),
+                    defended: AttackTargetFilter::Player,
                     protected_player: None,
                     protected_scope: Some(RestrictionPlayerScope::ParentTargetedPlayer),
                 },
@@ -8730,7 +8730,7 @@ fn try_parse_controlled_creatures_cant_attack_prohibition(
                 affected_players: RestrictionPlayerScope::ScopedPlayer,
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended: Some(defended),
+                    defended,
                     protected_player: None,
                     protected_scope: None,
                 },

@@ -42347,7 +42347,7 @@ fn second_doctor_subject_only_who_does_lowers_cross_scope_restriction() {
             assert_eq!(
                 *activity,
                 ProhibitedActivity::Attack {
-                    defended: Some(AttackTargetFilter::PlayerOrPermanents),
+                    defended: AttackTargetFilter::PlayerOrPermanents,
                     protected_player: None,
                     protected_scope: None,
                 },
@@ -42409,7 +42409,7 @@ fn city_hall_subject_only_who_does_lowers_same_scope_restriction() {
             assert_eq!(
                 *activity,
                 ProhibitedActivity::Attack {
-                    defended: Some(AttackTargetFilter::Player),
+                    defended: AttackTargetFilter::Player,
                     protected_player: None,
                     protected_scope: None,
                 },
@@ -45528,7 +45528,7 @@ fn that_player_cant_attack_branches_on_duration_phrase() {
                     affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: Some(AttackTargetFilter::PlayerOrPlaneswalker),
+                        defended: AttackTargetFilter::PlayerOrPlaneswalker,
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -45571,7 +45571,7 @@ fn public_attack_prohibition_parser_preserves_legacy_anaphora_and_connector() {
                     affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: Some(crate::types::triggers::AttackTargetFilter::Player),
+                        defended: crate::types::triggers::AttackTargetFilter::Player,
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -45596,7 +45596,7 @@ fn public_attack_prohibition_parser_preserves_legacy_anaphora_and_connector() {
                 affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                 expiry: RestrictionExpiry::EndOfTurn,
                 activity: ProhibitedActivity::Attack {
-                    defended: Some(crate::types::triggers::AttackTargetFilter::Player),
+                    defended: crate::types::triggers::AttackTargetFilter::Player,
                     protected_player: None,
                     protected_scope: None,
                 },
@@ -45615,9 +45615,9 @@ fn public_attack_prohibition_parser_preserves_legacy_anaphora_and_connector() {
         Effect::AddRestriction {
             restriction: GameRestriction::ProhibitActivity {
                 activity: ProhibitedActivity::Attack {
-                    defended: Some(crate::types::triggers::AttackTargetFilter::Planeswalker {
+                    defended: crate::types::triggers::AttackTargetFilter::Planeswalker {
                         subtype: None,
-                    }),
+                    },
                     protected_player: None,
                     protected_scope: None,
                 },
@@ -45665,7 +45665,7 @@ fn scoped_cant_attack_prohibition_supports_both_verbs_and_all_defended_scopes() 
                             },
                             ..
                         }
-                    } if *defended == Some(expected_defended)
+                    } if *defended == expected_defended
                 ),
                 "expected scoped restriction for {text:?}, got {parsed:?}"
             );
@@ -45768,7 +45768,7 @@ fn that_player_cant_attack_bare_scope_fails_closed() {
                     GameRestriction::ProhibitActivity {
                         activity:
                             ProhibitedActivity::Attack {
-                                defended: Some(AttackTargetFilter::Player),
+                                defended: AttackTargetFilter::Player,
                                 ..
                             },
                         ..
@@ -45838,7 +45838,7 @@ fn willie_lumpkin_verbatim_scope_parses() {
                     affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: Some(AttackTargetFilter::PlayerOrPermanents),
+                        defended: AttackTargetFilter::PlayerOrPermanents,
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -45872,7 +45872,7 @@ fn sandswirl_wanderglyph_verbatim_scope_parses() {
                     affected_players: RestrictionPlayerScope::ParentTargetedPlayer,
                     expiry: RestrictionExpiry::EndOfTurn,
                     activity: ProhibitedActivity::Attack {
-                        defended: Some(AttackTargetFilter::PlayerOrPlaneswalker),
+                        defended: AttackTargetFilter::PlayerOrPlaneswalker,
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -45913,7 +45913,7 @@ fn you_cant_attack_that_player_emits_targeted_protected_scope() {
                         affected_players: RestrictionPlayerScope::SourceController,
                         expiry: RestrictionExpiry::EndOfTurn,
                         activity: ProhibitedActivity::Attack {
-                            defended: Some(AttackTargetFilter::Player),
+                            defended: AttackTargetFilter::Player,
                             protected_player: None,
                             protected_scope: Some(RestrictionPlayerScope::ParentTargetedPlayer),
                         },
@@ -89947,7 +89947,7 @@ fn sentence_two_broadcast_and_player_subjects_stay_declined_while_anaphoric_clai
                 assert_eq!(
                     *activity,
                     ProhibitedActivity::Attack {
-                        defended: Some(AttackTargetFilter::Player),
+                        defended: AttackTargetFilter::Player,
                         protected_player: None,
                         protected_scope: None,
                     },
@@ -89990,7 +89990,7 @@ fn sentence_two_broadcast_and_player_subjects_stay_declined_while_anaphoric_clai
                             activity: ProhibitedActivity::Attack { defended, .. },
                             ..
                         }
-                    } if *defended == Some(crate::types::triggers::AttackTargetFilter::Player)
+                    } if *defended == crate::types::triggers::AttackTargetFilter::Player
                 )
             })
         })
