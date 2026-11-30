@@ -28027,7 +28027,7 @@ pub(crate) fn can_pay_ability_cost_now(
         return false;
     }
     let excluded_sources = ability_mana_payment_excluded_sources(cost, source_id);
-    payable_with_mana_ability_window_life(state, player, source_id, cost, life, |state, cost| {
+    let payable = |state: &GameState, cost: &AbilityCost| {
         super::costs::can_pay(
             state,
             player,
@@ -28038,9 +28038,13 @@ pub(crate) fn can_pay_ability_cost_now(
                 ability_index,
             },
         )
-    })
+    };
+    // First check life window (mana abilities that gain life)
+    let life_ok = payable_with_mana_ability_window_life(state, player, source_id, cost, life, &payable);
+    // Then check mana window (mana abilities that produce mana via sacrifice/discard/pay-life)
+    let mana_ok = payable_with_mana_ability_window_mana(state, player, source_id, cost, life, &payable);
+    life_ok || mana_ok
 }
-
 /// CR 107.4f + CR 119.4 + CR 601.2h: whether an automatic payment of `cost`'s
 /// mana can pay its Phyrexian life on the life the player has now. The
 /// automatic payer asks for those symbols' payment and validates every symbol
@@ -28422,6 +28426,195 @@ fn mana_ability_window_life_witness(
     }
     gained_life.then_some(witness)
 }
+gained_life.then_some(witness)
+}
+
+/// CR 601.2g + CR 605.3a: the mana abilities [`mana_ability_window_mana_witness`]
+/// activates for a manual payment's mana: each mana ability of a permanent
+/// `player` controls, other than `source_id`, that produces mana and has a cost
+/// the auto-tap path cannot simulate (sacrifice, discard, pay-life, or a tap
+/// cost that chooses an object). These are the abilities the player may
+/// activate during the CR 601.2g opportunity to fund the activation's mana
+/// payment.
+fn mana_ability_window_mana_sources(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+) -> impl Iterator<Item = (ObjectId, usize)> + '_ {
+    state
+        .battlefield
+        .iter()
+        .filter(move |id| **id != source_id)
+        .filter_map(move |id| state.objects.get(id))
+        .filter(move |obj| obj.controller == player)
+        .flat_map(|obj| {
+            obj.abilities
+                .iter()
+                .enumerate()
+                .filter(move |(_, def)| {
+                    super::mana_abilities::is_mana_ability(def)
+                        && !super::mana_sources::has_tap_component(&def.cost)
+                        && super::mana_sources::cost_conclusively_payable_by_cheap_gate(&def.cost)
+                })
+                .map(move |(index, _)| (obj.id, index))
+        })
+}
+
+/// CR 601.2g + CR 605.3b + CR 117.1d: a witness board for
+/// [`payable_with_mana_ability_window_mana`]: a clone on which `player` has
+/// activated, through the real mana-ability authority, every mana ability
+/// [`mana_ability_window_mana_sources`] names. Each resolves at once
+/// (CR 605.3b), adding its mana to the pool. An ability that would stop for a
+/// choice (a mana color) is skipped. `None` when no activated ability produced
+/// any mana, i.e. when the witness could not change any mana-based verdict.
+/// Every clone it makes is counted.
+fn mana_ability_window_mana_witness(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+) -> Option<GameState> {
+    let candidates: Vec<(ObjectId, usize)> =
+        mana_ability_window_mana_sources(state, player, source_id).collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let pool_total = |state: &GameState| {
+        state
+            .players
+            .get(player.0 as usize)
+            .map(|p| p.mana_pool.total())
+            .unwrap_or(0)
+    };
+    crate::game::perf_counters::record_state_clone_for_legality();
+    let mut witness = state.clone();
+    let mut gained_mana = false;
+    for (mana_source, index) in candidates {
+        let Some(def) = witness
+            .objects
+            .get(&mana_source)
+            .and_then(|obj| obj.abilities.get(index))
+            .cloned()
+        else {
+            continue;
+        };
+        if !super::mana_abilities::can_activate_mana_ability_now(
+            &witness,
+            player,
+            mana_source,
+            index,
+            &def,
+        ) {
+            continue;
+        }
+        crate::game::perf_counters::record_state_clone_for_legality();
+        let mut next = witness.clone();
+        let resolved = super::mana_abilities::activate_mana_ability(
+            &mut next,
+            mana_source,
+            player,
+            index,
+            &def,
+            &mut Vec::new(),
+            ManaAbilityResume::Priority,
+            None,
+        );
+        // CR 605.3b: only an activation that resolved at once (no choice left
+        // open) is part of the witness.
+        if matches!(resolved, Ok(WaitingFor::Priority { .. })) {
+            gained_mana |= pool_total(&next) > pool_total(&witness);
+            next.waiting_for = witness.waiting_for.clone();
+            witness = next;
+        }
+    }
+    gained_mana.then_some(witness)
+}
+
+/// CR 601.2g + CR 605.3a + CR 117.1d: whether a manual activation's mana
+/// payment can be satisfied by activating mana abilities during the CR 601.2g
+/// opportunity. Mirrors the spell-casting path in
+/// [`spell_payment_manual_route`] / [`manual_mana_payment_route`].
+///
+/// The retry only ever adds an offer; the payment itself still checks the mana
+/// the player has when paying (CR 118.3).
+pub(crate) fn payable_with_mana_ability_window_mana(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    cost: &AbilityCost,
+    life: &ActivationLifeWindow,
+    payable: impl Fn(&GameState, &AbilityCost) -> bool,
+) -> bool {
+    // Fast path: already payable on the current board.
+    if payable(state, cost) {
+        return true;
+    }
+    // Only manual payments get the mana-ability window.
+    let ActivationLifeWindow::ManaAbilityWindow {
+        player: window_player,
+        source_id: window_source,
+        witness,
+    } = life
+    else {
+        return false;
+    };
+    // The memo belongs to one activator and source; any other activation is
+    // refused the retry rather than judged on a board built for another.
+    debug_assert_eq!(
+        (*window_player, *window_source),
+        (player, source_id),
+        "an activation mana window is scoped to one activator and source"
+    );
+    if (*window_player, *window_source) != (player, source_id) {
+        return false;
+    }
+    let mana = activation_mana_component(cost);
+    // Only costs with a mana component get the window.
+    let has_mana_payment = |mana: &ManaCost| mana.mana_value() > 0 || super::casting_costs::cost_has_x(mana);
+    if !has_mana_payment(&mana) {
+        return false;
+    }
+    witness
+        .get_or_init(|| mana_ability_window_mana_witness(state, player, source_id).map(Box::new))
+        .as_deref()
+        .is_some_and(|witness| payable(witness, cost))
+}
+
+/// CR 601.2g + CR 117.1d: a manual activation's verdict can differ from the
+/// automatic one through [`payable_with_mana_ability_window_mana`]'s retry:
+/// the ability's cost has a mana component, and the player controls a mana
+/// ability that could produce mana in that window (sacrifice, discard, pay-life,
+/// or a tap cost that chooses an object).
+fn manual_activation_mana_retry_possible(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+) -> bool {
+    // Cheapest first: with no mana ability that produces mana, the window
+    // cannot change any mana the activation pays.
+    if mana_ability_window_mana_sources(state, player, source_id).next().is_none() {
+        return false;
+    }
+    let Some(def) = activation_ability_definition(state, source_id, ability_index) else {
+        return false;
+    };
+    // CR 605.3a: a mana ability is activated during a payment, not paid for by
+    // hand, so it has no manual payment to relax.
+    if super::mana_abilities::is_mana_ability(&def) {
+        return false;
+    }
+    let Some(cost) = def
+        .cost
+        .map(|cost| activation_cost_for_affordability(cost, def.ability_tag))
+    else {
+        return false;
+    };
+    let mana = activation_mana_component(&cost);
+    let has_mana_payment = |mana: &ManaCost| mana.mana_value() > 0 || super::casting_costs::cost_has_x(mana);
+    has_mana_payment(&mana)
+}
+
+/// CR 602.2: True when `obj` has an activated ability that `player` may begin to
 
 /// CR 602.2: True when `obj` has an activated ability that `player` may begin to
 /// activate although `player` does not control `obj` — the "unless the object
@@ -28718,13 +28911,6 @@ pub fn can_activate_ability_now_with_payment_mode(
 /// them life ([`payable_with_mana_ability_window_life`]). `None` when neither
 /// can. The manual verdict runs only for a cost whose window route pays life
 /// while the player controls such a mana ability.
-pub(crate) fn activation_offer_payment_mode(
-    state: &GameState,
-    player: PlayerId,
-    source_id: ObjectId,
-    ability_index: usize,
-    restriction_gates: &restrictions::ActivationRestrictionStaticGates,
-) -> Option<CastPaymentMode> {
     if can_activate_ability_now_with_restriction_gates(
         state,
         player,
@@ -28734,13 +28920,40 @@ pub(crate) fn activation_offer_payment_mode(
     ) {
         return Some(CastPaymentMode::Auto);
     }
-    (manual_activation_life_retry_possible(state, player, source_id, ability_index)
+    // CR 601.2g + CR 119.4 + CR 117.1d: a manual activation is offered when
+    // either the life-retry path (mana abilities that gain life) or the
+    // mana-retry path (mana abilities that produce mana via sacrifice/discard/
+    // pay-life/etc.) could make the cost payable.
+    let life_retry = manual_activation_life_retry_possible(state, player, source_id, ability_index)
         && matches!(
             activation_verdict(
                 state,
                 player,
                 source_id,
                 ability_index,
+                restriction_gates,
+                ActivationQuery::Legality,
+                CastPaymentMode::Manual,
+            ),
+            ActivationVerdict::Legal
+        );
+    let mana_retry = manual_activation_mana_retry_possible(state, player, source_id, ability_index)
+        && matches!(
+            activation_verdict(
+                state,
+                player,
+                source_id,
+                ability_index,
+                restriction_gates,
+                ActivationQuery::Legality,
+                CastPaymentMode::Manual,
+            ),
+            ActivationVerdict::Legal
+        );
+    (life_retry || mana_retry).then_some(CastPaymentMode::Manual)
+}
+    (life_retry || mana_retry).then_some(CastPaymentMode::Manual)
+}
                 restriction_gates,
                 ActivationQuery::Legality,
                 CastPaymentMode::Manual,

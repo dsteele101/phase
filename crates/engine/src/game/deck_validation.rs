@@ -1311,6 +1311,8 @@ fn validate_scheme_deck(
         ));
     }
 
+    let valid_subtypes = crate::game::coverage::collect_valid_subtypes(db);
+
     let mut counts: HashMap<String, u32> = HashMap::new();
     let mut non_scheme = BTreeSet::new();
     let mut unsupported = BTreeSet::new();
@@ -1322,7 +1324,7 @@ fn validate_scheme_deck(
         if !face.card_type.core_types.contains(&CoreType::Scheme) {
             non_scheme.insert(face.name.clone());
         }
-        if !crate::game::coverage::card_face_gaps(face).is_empty() {
+        if !crate::game::coverage::card_face_gaps_with_subtypes(face, &valid_subtypes).is_empty() {
             unsupported.insert(face.name.clone());
         }
     }

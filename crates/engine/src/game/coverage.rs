@@ -7272,6 +7272,12 @@ pub fn analyze_coverage(card_db: &CardDatabase) -> CoverageSummary {
         // a corresponding parse item. Uses the parse tree computed above.
         check_silent_drops(&face.oracle_text, &face.name, &parse_details, &mut missing);
 
+        // CR 614.12: entry projection gaps — a face whose as-enters choice is
+        // made before it enters but whose own statics write a characteristic
+        // that entry consumers read, or whose entry replacement reads an
+        // unprojected characteristic, is unsupported and fails closed.
+        check_entry_projection(face, &mut missing);
+
         // The public result, summary counters, and warning rollup all derive
         // from this one canonical gap set. `missing` captures analysis-only
         // findings (for example resolver features), while the tree contributes
@@ -7717,46 +7723,114 @@ fn modification_has_unimplemented_parts(
     }
 }
 
-/// Returns the list of unsupported handler labels for a card face (e.g.
-/// "Effect:Unimplemented", "Trigger:ChangesZone", "Keyword:someKeyword").
-/// Empty means the card is fully supported.
-pub fn card_face_gaps(face: &CardFace) -> Vec<String> {
-    let trigger_registry = build_trigger_registry();
-    let static_registry = build_static_registry();
+/// Compute all coverage gaps for a card face. This is the single authority
+/// for per-face gap computation, shared by `card_face_gaps` (deck builder),
+/// `analyze_coverage` (coverage report), and tests.
+fn compute_face_gaps(
+    face: &CardFace,
+    trigger_registry: &HashMap<TriggerMode, crate::game::triggers::TriggerMatcher>,
+    static_registry: &HashMap<StaticMode, StaticAbilityHandler>,
+    valid_subtypes: Option<&HashSet<String>>,
+    parse_details: Option<&[ParsedItem]>,
+    parse_warnings: &[OracleDiagnostic],
+    oracle_text: Option<&String>,
+    card_name: &str,
+) -> Vec<String> {
     let mut missing = Vec::new();
     check_keywords(&face.keywords, &mut missing);
     check_abilities(
         &face.abilities,
-        &trigger_registry,
-        &static_registry,
+        trigger_registry,
+        static_registry,
         TokenStaticTraversal::Include,
         &mut missing,
     );
     check_triggers(
         &face.triggers,
-        &trigger_registry,
-        &static_registry,
+        trigger_registry,
+        static_registry,
         TokenStaticTraversal::Include,
         &mut missing,
     );
     check_statics(
         &face.static_abilities,
-        &trigger_registry,
-        &static_registry,
+        trigger_registry,
+        static_registry,
         TokenStaticTraversal::Include,
         &mut missing,
     );
     check_additional_cost(&face.additional_cost, &mut missing);
     check_replacements(
         &face.replacements,
-        &trigger_registry,
-        &static_registry,
+        trigger_registry,
+        static_registry,
         &mut missing,
     );
     check_shared_source_graveyard_slot(face, &mut missing);
     check_confirmed_misparse(face, &mut missing);
     check_entry_projection(face, &mut missing);
+
+    if let Some(valid_subtypes) = valid_subtypes {
+        check_subtype_lexicon(face, valid_subtypes, &mut missing);
+    }
+
+    check_resolver_features(face, &mut missing);
+
+    if let (Some(parse_details), Some(oracle_text)) = (parse_details, oracle_text) {
+        check_silent_drops(oracle_text, card_name, parse_details, &mut missing);
+    }
+
+    // Parse warnings are merged later in analyze_coverage via merge_coverage_gaps,
+    // but for card_face_gaps we include them directly in the gap list.
+    for warning in parse_warnings {
+        if let Some(label) = parse_warning_gap_label(warning) {
+            if !missing.contains(&label) {
+                missing.push(label);
+            }
+        }
+    }
+
     missing
+}
+
+/// Returns the list of unsupported handler labels for a card face (e.g.
+/// "Effect:Unimplemented", "Trigger:ChangesZone", "Keyword:someKeyword").
+/// Empty means the card is fully supported.
+pub fn card_face_gaps(face: &CardFace) -> Vec<String> {
+    let trigger_registry = build_trigger_registry();
+    let static_registry = build_static_registry();
+    compute_face_gaps(
+        face,
+        &trigger_registry,
+        &static_registry,
+        None,
+        None,
+        &face.parse_warnings,
+        face.oracle_text.as_ref(),
+        &face.name,
+    )
+}
+
+/// Like `card_face_gaps` but accepts a database-derived subtype lexicon for
+/// `check_subtype_lexicon`. Use this when a `CardDatabase` is available (e.g.,
+/// scheme deck validation, ordinary deck coverage) so that subtypes printed on
+/// other faces are recognized as valid.
+pub fn card_face_gaps_with_subtypes(
+    face: &CardFace,
+    valid_subtypes: &HashSet<String>,
+) -> Vec<String> {
+    let trigger_registry = build_trigger_registry();
+    let static_registry = build_static_registry();
+    compute_face_gaps(
+        face,
+        &trigger_registry,
+        &static_registry,
+        Some(valid_subtypes),
+        None,
+        &face.parse_warnings,
+        face.oracle_text.as_ref(),
+        &face.name,
+    )
 }
 
 /// Project export support metadata into the existing coverage-gap authority.
