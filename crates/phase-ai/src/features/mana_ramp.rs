@@ -26,8 +26,8 @@
 
 use engine::game::DeckEntry;
 use engine::types::ability::{
-    extract_target_filter_from_effect, AbilityDefinition, AbilityKind, ControllerRef, CostCategory,
-    Effect, StaticDefinition, TargetFilter, TypeFilter,
+    extract_target_filter_from_effect, mass_all_target_filter, AbilityDefinition, AbilityKind,
+    ControllerRef, CostCategory, Effect, StaticDefinition, TargetFilter, TypeFilter,
 };
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
@@ -258,12 +258,15 @@ pub(crate) fn chain_searches_for_land(ability: &AbilityDefinition) -> bool {
 
 /// Walk the chain, carrying each clause's declared target so a search bound to
 /// "its controller" (Cleansing Wildfire) resolves against the object that
-/// clause targets.
+/// clause targets. For mass effects like ChangeZoneAll (Settle the Wreckage),
+/// the companion player slot comes from mass_all_target_filter, not the
+/// standard extract_target_filter_from_effect.
 fn node_searches_for_land(
     ability: &AbilityDefinition,
     parent_target: Option<&TargetFilter>,
 ) -> bool {
-    let declared = extract_target_filter_from_effect(&ability.effect);
+    let declared = extract_target_filter_from_effect(&ability.effect)
+        .or_else(|| mass_all_target_filter(&ability.effect));
     if matches!(
         ability.effect.as_ref(),
         Effect::SearchLibrary {
@@ -305,11 +308,15 @@ fn searches_own_library(
 
 /// Whether `filter` can name an object its controller controls. `None` is the
 /// parser's unrestricted default ("target land" can be ours); an explicit
-/// opponent scope cannot.
+/// opponent scope cannot. `TargetPlayer` is included because the caster may
+/// choose themselves as the target player (CR 601.2c).
 fn filter_can_be_controlled_by_you(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Typed(typed) => {
-            matches!(typed.controller, None | Some(ControllerRef::You))
+            matches!(
+                typed.controller,
+                None | Some(ControllerRef::You) | Some(ControllerRef::TargetPlayer)
+            )
         }
         TargetFilter::Or { filters } => filters.iter().any(filter_can_be_controlled_by_you),
         // CR 109.3: every constraint of an `And` must hold for the match.
@@ -824,6 +831,99 @@ mod tests {
         );
         let mut control =
             card_face_with_types("Opponent-Only Player Fetch", vec![CoreType::Sorcery]);
+        control.abilities.push(control_ability);
+        assert!(!control.abilities.iter().any(chain_searches_for_land));
+        assert_eq!(detect(&[entry(control, 1)]).land_fetch_count, 0);
+    }
+
+    #[test]
+    fn settle_the_wreckage_self_targeted_fetch_counts_as_ramp() {
+        // Settle the Wreckage (WWK): "Exile all attacking creatures target player
+        // controls. That player may search their library for that many basic land
+        // cards, put those cards onto the battlefield tapped, then shuffle."
+        // The caster can target themselves. The ChangeZoneAll effect targets a
+        // player (mass_all_target_filter), and the SearchLibrary sub-ability
+        // targets that same player (ParentTargetController). This should count as
+        // a land fetch for the caster when they target themselves.
+        let atomic: engine::database::mtgjson::AtomicCard =
+            serde_json::from_value(serde_json::json!({
+                "name": "Settle the Wreckage",
+                "manaCost": "{2}{W}{W}",
+                "manaValue": 4.0,
+                "colors": ["W"],
+                "colorIdentity": ["W"],
+                "layout": "normal",
+                "type": "Instant",
+                "types": ["Instant"],
+                "identifiers": {},
+                "text": "Exile all attacking creatures target player controls. That player may search their library for that many basic land cards, put those cards onto the battlefield tapped, then shuffle.",
+            }))
+            .expect("valid AtomicCard fixture");
+        let face = engine::database::synthesis::build_oracle_face(&atomic, None);
+        // Positive guard: the first effect is a mass exile targeting a player's
+        // attacking creatures. The target is a typed filter with controller=TargetPlayer.
+        let has_mass_exile = face
+            .abilities
+            .iter()
+            .flat_map(collect_chain_effects)
+            .any(|e| {
+                if let Effect::ChangeZoneAll { target, .. } = e {
+                    if let TargetFilter::Typed(typed) = target {
+                        return matches!(typed.controller, Some(ControllerRef::TargetPlayer));
+                    }
+                }
+                false
+            });
+        // Debug: print all effects if guard fails
+        if !has_mass_exile {
+            for e in face.abilities.iter().flat_map(collect_chain_effects) {
+                eprintln!("Effect: {:?}", e);
+            }
+        }
+        assert!(
+            has_mass_exile,
+            "positive guard: ChangeZoneAll targets a player's creatures"
+        );
+        // The search should be recognized as a land fetch for self-targeting.
+        assert!(
+            face.abilities.iter().any(chain_searches_for_land),
+            "Settle the Wreckage should be detected as land fetch when self-targeted"
+        );
+        assert!(is_land_fetch_spell(&face));
+        assert_eq!(detect(&[entry(face, 1)]).land_fetch_count, 1);
+
+        // Opponent-only control: if the caster can only target an opponent, it
+        // doesn't fix our mana (the opponent gets the lands).
+        let mut control_ability = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::ChangeZoneAll {
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Exile,
+                target: TargetFilter::Opponent,
+                enters_under: None,
+                enter_tapped: engine::types::zones::EtbTapState::Untapped,
+                enters_attacking: false,
+                enter_with_counters: vec![],
+                face_down_profile: None,
+                library_position: None,
+                library_shuffle: engine::types::ability::LibraryShuffleMode::PerObject,
+                random_order: false,
+            },
+        );
+        control_ability.sub_ability = Some(Box::new(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::SearchLibrary {
+                filter: TargetFilter::Typed(TypedFilter::land()),
+                count: QuantityExpr::Fixed { value: 1 },
+                reveal: false,
+                target_player: Some(TargetFilter::Opponent),
+                selection_constraint: engine::types::ability::SearchSelectionConstraint::None,
+                split: None,
+                source_zones: vec![engine::types::zones::Zone::Library],
+            },
+        )));
+        let mut control =
+            card_face_with_types("Opponent-Only Mass Exile Fetch", vec![CoreType::Instant]);
         control.abilities.push(control_ability);
         assert!(!control.abilities.iter().any(chain_searches_for_land));
         assert_eq!(detect(&[entry(control, 1)]).land_fetch_count, 0);

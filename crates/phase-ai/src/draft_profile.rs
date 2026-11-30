@@ -44,6 +44,7 @@ use nom::{IResult, Parser};
 use serde::{Deserialize, Serialize};
 
 use engine::game::effects::effect::generic_effect_application_filter;
+use engine::game::filter::{matches_target_filter_against_face_scoped, FaceControllerScope};
 use engine::types::ability::{
     extract_target_filter_from_effect, AbilityCost, AbilityDefinition, AbilityKind,
     ContinuousModification, ControllerRef, Effect, PlayerFilter, PtValue, StaticDefinition,
@@ -1122,68 +1123,19 @@ fn is_evasive(face: &CardFace, reading: RoleReading) -> bool {
 /// Whether `filter` can name `face` itself. CR 115.1c: targets are chosen as
 /// the ability is activated, so the source is a legal choice whenever the
 /// printed filter admits it — Higure is a Ninja, and "{2}: Target Ninja
-/// creature can't be blocked this turn" can target Higure.
+/// creature can't be blocked this turn" can target Higure. Soratami Mirror-
+/// Guard (3/1) has "{2}: Target creature with power 2 or less can't be
+/// blocked this turn" which CANNOT target itself (power 3 > 2).
 fn filter_can_name_source(filter: &TargetFilter, face: &CardFace) -> bool {
     match filter {
-        TargetFilter::Any | TargetFilter::SelfRef => true,
-        TargetFilter::Typed(typed) => {
-            // The source is controlled by the card's controller ("you"); any
-            // scope that fixes the recipient to another player excludes it.
-            matches!(typed.controller, None | Some(ControllerRef::You))
-                && typed_filter_matches_face(typed, face)
+        TargetFilter::SelfRef => true,
+        TargetFilter::Any => true,
+        _ => {
+            // The source is controlled by the ability's controller ("you"). Use
+            // AssumeOwn scope so ControllerRef::You matches and Opponent does not.
+            // Other controller refs (TargetPlayer, etc.) are unknown and fail closed.
+            matches_target_filter_against_face_scoped(face, filter, FaceControllerScope::AssumeOwn)
         }
-        TargetFilter::Or { filters } => filters.iter().any(|f| filter_can_name_source(f, face)),
-        // CR 109.3: every constraint of an `And` must hold for the match.
-        TargetFilter::And { filters } => filters.iter().all(|f| filter_can_name_source(f, face)),
-        // An anaphor or a named object is not statically known to be the
-        // source; fail closed rather than award evasion the source may lack.
-        _ => false,
-    }
-}
-
-/// Whether a typed filter's type-line conjunction can match `face`, whose
-/// controller is the ability's controller (CR 205.2a). `properties` narrow a
-/// candidate further but cannot statically exclude the source.
-fn typed_filter_matches_face(typed: &TypedFilter, face: &CardFace) -> bool {
-    typed
-        .type_filters
-        .iter()
-        .all(|filter| type_filter_matches_face(filter, face))
-}
-
-/// Whether one card-type constraint matches `face`.
-fn type_filter_matches_face(filter: &TypeFilter, face: &CardFace) -> bool {
-    let has_core = |core: CoreType| face.card_type.core_types.contains(&core);
-    match filter {
-        TypeFilter::Creature => has_core(CoreType::Creature),
-        TypeFilter::Artifact => has_core(CoreType::Artifact),
-        TypeFilter::Enchantment => has_core(CoreType::Enchantment),
-        TypeFilter::Land => has_core(CoreType::Land),
-        TypeFilter::Instant => has_core(CoreType::Instant),
-        TypeFilter::Sorcery => has_core(CoreType::Sorcery),
-        TypeFilter::Planeswalker => has_core(CoreType::Planeswalker),
-        TypeFilter::Battle => has_core(CoreType::Battle),
-        TypeFilter::Kindred => has_core(CoreType::Kindred),
-        // CR 110.1: a permanent type denotes a permanent on the battlefield.
-        TypeFilter::Permanent => face.card_type.core_types.iter().any(|core| {
-            matches!(
-                core,
-                CoreType::Artifact
-                    | CoreType::Creature
-                    | CoreType::Enchantment
-                    | CoreType::Land
-                    | CoreType::Planeswalker
-                    | CoreType::Battle
-            )
-        }),
-        TypeFilter::Card | TypeFilter::Any => true,
-        TypeFilter::Subtype(subtype) => face
-            .card_type
-            .subtypes
-            .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(subtype)),
-        TypeFilter::Non(inner) => !type_filter_matches_face(inner, face),
-        TypeFilter::AnyOf(filters) => filters.iter().any(|f| type_filter_matches_face(f, face)),
     }
 }
 
@@ -1688,26 +1640,34 @@ fn node_has_removal_sacrifice(
     if let Some(target) = declared {
         slots.push(target);
     }
-    let bindings = ParentBindings {
+    let bindings_with_declared = ParentBindings {
         target: declared.or(bindings.target),
         slots,
     };
     if matches!(
         ability.effect.as_ref(),
         Effect::Sacrifice { target, .. }
-            if sacrifice_reaches_opposing_creature(target, scope, &bindings)
+            if sacrifice_reaches_opposing_creature(target, scope, &bindings_with_declared)
     ) {
         return true;
     }
     // CR 608.2c: a node that declares its own target is the parent binding for
-    // its "its controller sacrifices it" child.
+    // its "its controller sacrifices it" child (sub_ability). else_ability and
+    // mode_abilities are alternative branches, not sequential children — they
+    // inherit the parent's bindings, not this node's declared target.
     ability
         .sub_ability
         .as_deref()
         .into_iter()
-        .chain(ability.else_ability.as_deref())
-        .chain(ability.mode_abilities.iter())
-        .any(|child| node_has_removal_sacrifice(child, scope, &bindings))
+        .any(|child| node_has_removal_sacrifice(child, scope, &bindings_with_declared))
+        || ability
+            .else_ability
+            .as_deref()
+            .is_some_and(|child| node_has_removal_sacrifice(child, scope, bindings))
+        || ability
+            .mode_abilities
+            .iter()
+            .any(|child| node_has_removal_sacrifice(child, scope, bindings))
 }
 
 /// Whether any ability or trigger on the face instructs an opposing creature's
@@ -5000,5 +4960,42 @@ mod tests {
         assert!(grants_evasion(&control, RoleReading::Full));
         assert!(!is_evasive(&control, RoleReading::Full));
         assert!(!classify(&control).contains(&CardClass::EvasiveThreat));
+    }
+
+    /// Soratami Mirror-Guard (CHK): "{2}: Target creature with power 2 or less
+    /// can't be blocked this turn." It is a 3/1, so the grant cannot target
+    /// itself (power 3 > 2). The grant IS an enabler for other small creatures,
+    /// but does not make the source evasive.
+    #[test]
+    fn soratami_mirror_guard_cannot_self_target_evasion_grant() {
+        let mirror_guard = oracle_face(serde_json::json!({
+            "name": "Soratami Mirror-Guard",
+            "manaCost": "{2}{U}",
+            "manaValue": 3.0,
+            "colors": ["U"],
+            "type": "Creature — Moonfolk Wizard",
+            "types": ["Creature"],
+            "subtypes": ["Moonfolk", "Wizard"],
+            "power": "3",
+            "toughness": "1",
+            "text": "Flying\n{2}: Target creature with power 2 or less can't be blocked this turn.",
+        }));
+        // Positive guard: the grant is a blocker restriction whose typed target
+        // admits creatures with power 2 or less.
+        assert!(
+            collect_face_effects(&mirror_guard)
+                .iter()
+                .any(|effect| effect_can_make_other_evasive(effect)),
+            "positive guard: the activated grant can land on other small creatures"
+        );
+        // But it cannot target itself (power 3 > 2).
+        assert!(
+            !collect_face_effects(&mirror_guard)
+                .iter()
+                .any(|effect| effect_can_make_source_evasive(&mirror_guard, effect)),
+            "the grant cannot target the 3/1 source"
+        );
+        assert!(!is_evasive(&mirror_guard, RoleReading::Full));
+        assert!(!classify(&mirror_guard).contains(&CardClass::EvasiveThreat));
     }
 }
