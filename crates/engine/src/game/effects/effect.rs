@@ -1355,9 +1355,24 @@ fn bind_transient_effect(
                 .iter()
                 .any(|m| matches!(m, ContinuousModification::RemoveKeyword { .. }));
             let has_live_object_rule = modifications.iter().any(is_live_object_rule_effect);
+            // The fixed affected set is only required by the layer-4 "all X
+            // types" grant modifications (e.g. "gain all creature types").
+            // Every other simple broadcast keeps the per-object
+            // SpecificObject binding that existing recipient contracts
+            // require; only these type grants freeze their membership at
+            // resolution (CR 611.2c).
+            let has_all_types_grant = modifications.iter().any(|m| {
+                matches!(
+                    m,
+                    ContinuousModification::AddAllCreatureTypes
+                        | ContinuousModification::AddAllBasicLandTypes
+                        | ContinuousModification::AddAllLandTypes
+                )
+            });
             if ability.targets.is_empty()
                 && is_simple_broadcast_filter(&filter)
                 && !has_live_object_rule
+                && has_all_types_grant
             {
                 let ctx = filter::FilterContext::from_ability(ability);
                 let affected_ids = affected_object_ids(state, &filter, &ctx);
@@ -1382,7 +1397,7 @@ fn bind_transient_effect(
                         );
                     }
                 } else {
-                    // Layer-4 type grants and other non-RemoveKeyword broadcasts:
+                    // All-creature-types (and sibling all-X types) grants:
                     // keep filter intact on one TCE with fixed affected set.
                     install_transient(
                         state,
