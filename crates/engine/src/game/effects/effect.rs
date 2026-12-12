@@ -1340,27 +1340,18 @@ fn bind_transient_effect(
             }
             let filter = crate::game::effects::resolved_object_filter(state, ability, filter);
             let filter = crate::game::targeting::resolve_tracked_set_sentinel(state, filter);
-            // CR 611.2c + CR 613.6: For simple broadcast effects (Typed filter with a
-            // controller that doesn't require resolution-time context), capture the
-            // affected set at resolution time (CR 611.2c) and store it on the TCE.
-            // The layer system will use this fixed set for the effect's duration,
-            // preventing later entrants from being affected. This also preserves a
-            // single continuous_effect_id for dependency ordering (CR 613.8b).
-            // For RemoveKeyword broadcasts, split to SpecificObject to bind
-            // affected_recipient for the cast-offer fast path (CR 611.2c).
-            // For complex filters (Or, And, Not, or Typed with TargetPlayer/etc.) or
-            // targeted effects (ability has targets), fall back to resolution-time binding
-            // to SpecificObject filters.
+            // CR 611.2c: Freeze recipients when the characteristic-changing
+            // effect starts. Simple untargeted all-type grants can keep their
+            // original filter on one transient effect with a fixed recipient
+            // set. That preserves membership across layers and one identity
+            // for dependency ordering (CR 613.6 + CR 613.8b).
+            // Other grants enumerate their recipients at resolution and bind
+            // each one through SpecificObject. Keyword removal also needs that
+            // exact recipient for the cast-offer fast path.
             let is_remove_keyword = modifications
                 .iter()
                 .any(|m| matches!(m, ContinuousModification::RemoveKeyword { .. }));
             let has_live_object_rule = modifications.iter().any(is_live_object_rule_effect);
-            // The fixed affected set is only required by the layer-4 "all X
-            // types" grant modifications (e.g. "gain all creature types").
-            // Every other simple broadcast keeps the per-object
-            // SpecificObject binding that existing recipient contracts
-            // require; only these type grants freeze their membership at
-            // resolution (CR 611.2c).
             let has_all_types_grant = modifications.iter().any(|m| {
                 matches!(
                     m,
@@ -1431,12 +1422,9 @@ fn bind_transient_effect(
     }
 }
 
-/// Returns true if `filter` is a simple broadcast filter that can be kept intact
-/// on a single TCE without splitting. This includes `Typed` filters with
-/// controllers that don't require resolution-time context (`You`, `Opponent`,
-/// `None`), and `Or`/`And` compositions of such filters. Complex filters
-/// (`Not`, or `Typed` with `TargetPlayer`, `ScopedPlayer`, etc.) are NOT simple
-/// broadcasts and must be split at resolution time.
+/// Classifies filters that the grouped all-type grant path can retain.
+/// Accepts `Typed` filters with `You`, `Opponent`, or no controller restriction
+/// and `Or`/`And` compositions whose children are all simple.
 fn is_simple_broadcast_filter(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Typed(tf) => matches!(
